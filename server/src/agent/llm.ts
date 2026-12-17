@@ -1,3 +1,5 @@
+import { fetchWithProxy } from '../http.js';
+
 export interface LlmToolDefinition {
   type: 'function';
   function: {
@@ -66,7 +68,7 @@ async function post(opts: StreamChatOptions, streamUsage: boolean): Promise<Resp
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (opts.apiKey.trim()) headers.Authorization = `Bearer ${opts.apiKey.trim()}`;
-  return fetch(endpoint(opts.baseUrl), {
+  return fetchWithProxy(endpoint(opts.baseUrl), {
     method: 'POST',
     headers,
     body: JSON.stringify(body),

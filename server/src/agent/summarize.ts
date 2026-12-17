@@ -1,4 +1,5 @@
 import type { Provider, Turn } from '../types.js';
+import { fetchWithProxy } from '../http.js';
 
 function endpoint(baseUrl: string): string {
   const base = baseUrl.trim().replace(/\/+$/, '');
@@ -25,7 +26,7 @@ export async function summarizeTurns(provider: Provider, apiKey: string, turns: 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-  const response = await fetch(endpoint(provider.baseUrl), {
+  const response = await fetchWithProxy(endpoint(provider.baseUrl), {
     method: 'POST',
     headers,
     body: JSON.stringify({

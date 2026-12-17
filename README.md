@@ -158,6 +158,9 @@ sudo restorecon -Rv /home/ai_ro/.ssh
 | `SSH_AI_DISABLE_GPU=1` | 关闭 GPU 加速，显卡/远程桌面环境异常时用 |
 | `SSH_AI_LOG_LEVEL` | 日志级别，命令行默认 `info`，桌面端默认 `warn` |
 | `SSH_AI_SMOKE=1` | 启动后自动退出，用于自检 |
+| `HTTPS_PROXY` / `HTTP_PROXY` | 模型请求使用的 HTTP/HTTPS 代理；未设置时 Windows 会自动读取系统代理 |
+
+模型请求（DeepSeek/Gemini/vLLM 等）会走系统代理或 `HTTPS_PROXY`/`HTTP_PROXY`；`localhost`、`127.0.0.1` 和 `NO_PROXY` 中的地址会直连。Windows 下如果浏览器能访问外网、但 Node 直连失败，通常就是因为浏览器走了系统代理，这个工具会自动使用同一代理。
 
 默认关闭 Chromium 沙箱：部分 Windows 环境（含这台机器）下沙箱初始化失败会让 Electron 在创建窗口前直接退出，且没有任何提示。这个工具只加载本机 `127.0.0.1` 的页面，渲染进程也关闭了 Node 集成，个人使用可以接受。介意的话设 `SSH_AI_USE_SANDBOX=1`。
 

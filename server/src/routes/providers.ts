@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../context.js';
 import { now, secretKeyForProvider } from '../context.js';
 import type { Provider } from '../types.js';
+import { fetchWithProxy } from '../http.js';
 
 function buildProvider(body: any, existing?: Provider): Provider {
   const base: Provider = existing ?? {
@@ -108,13 +109,13 @@ export async function registerProviderRoutes(app: FastifyInstance, ctx: AppConte
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     try {
-      const response = await fetch(`${provider.baseUrl}/chat/completions`, {
+      const response = await fetchWithProxy(`${provider.baseUrl}/chat/completions`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
           model: provider.model,
           messages: [{ role: 'user', content: '只回复两个字：收到' }],
-          max_tokens: 16,
+          max_tokens: 64,
           stream: false,
         }),
         signal: AbortSignal.timeout(25_000),
@@ -132,7 +133,11 @@ export async function registerProviderRoutes(app: FastifyInstance, ctx: AppConte
       }
       return { ok: true, reply: content, latencyMs: undefined };
     } catch (error) {
-      return reply.code(400).send({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      const cause = (error as any)?.cause;
+      const detail = [error instanceof Error ? error.message : String(error), cause?.code, cause?.message]
+        .filter(Boolean)
+        .join(' | ');
+      return reply.code(400).send({ ok: false, error: detail });
     }
   });
 }
