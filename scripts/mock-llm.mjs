@@ -74,13 +74,28 @@ const server = http.createServer((request, response) => {
     }
 
     const toolMessage = [...messages].reverse().find((message) => message.role === 'tool')?.content || '';
+    const markdownAnswer = [
+      '### 负载检查',
+      '',
+      '**结论：系统负载正常。**',
+      '',
+      '关键命令：',
+      '',
+      '```bash',
+      'uptime',
+      '```',
+      '',
+      '行内命令：`uptime` 可以快速确认。',
+    ].join('\n');
     const final = toolMessage.includes('策略拒绝')
       ? '结论：命令被只读策略拒绝，说明当前模式无法执行写操作。请切换到读写模式后再试。'
       : toolMessage.includes('systemctl restart nginx')
         ? '结论：nginx 已重启，服务状态正常。'
         : toolMessage.includes('exit_code: 3')
           ? '结论：nginx 处于 failed 状态，需要查看 journalctl 进一步定位。'
-          : '结论：系统负载正常（0.08 / 0.11 / 0.09），没有异常。';
+          : /markdown|格式测试/i.test(userText)
+            ? markdownAnswer
+            : '结论：系统负载正常（0.08 / 0.11 / 0.09），没有异常。';
     for (const char of final) {
       sendChunk(response, { choices: [{ delta: { content: char } }] });
     }

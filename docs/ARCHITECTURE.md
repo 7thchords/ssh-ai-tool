@@ -72,6 +72,7 @@ ssh-ai/
         SettingsPage.tsx     模型设置
       components/
         Modal.tsx
+        MarkdownContent.tsx AI 回答的 Markdown 渲染（标题/加粗/代码）
         TurnTranscript.tsx   归档对话卡片（用户/命令/回答/勾选）
       styles.css
   scripts/                   启动、mock、冒烟测试、截图脚本

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, ApiError, streamChatRequest } from '../api';
 import { Modal } from '../components/Modal';
+import { MarkdownContent } from '../components/MarkdownContent';
 import { orderedSelectedIds, toggleTurnSelection } from '../selection';
 import type { IssueSummary, Machine, Mode, Provider, Turn } from '../types';
 
@@ -186,7 +187,9 @@ function MessageRow({
           {item.historical ? <span className="badge soft">历史</span> : null}
           {item.streaming ? <span className="streaming-dot" /> : null}
         </div>
-        <div className="msg-body">{item.content || (item.streaming ? '思考中…' : '')}</div>
+        <div className="msg-body">
+          {item.content ? <MarkdownContent content={item.content} /> : item.streaming ? '思考中…' : ''}
+        </div>
       </div>
     );
   }

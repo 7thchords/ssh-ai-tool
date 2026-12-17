@@ -1,4 +1,5 @@
 import type { ArchivedTurn, Turn } from '../types';
+import { MarkdownContent } from './MarkdownContent';
 
 function timeLabel(iso?: string): string {
   if (!iso) return '';
@@ -86,7 +87,9 @@ export function TurnTranscript({
           <div className="msg-meta">
             <span>助手</span>
           </div>
-          <div className="msg-body">{assistant.content}</div>
+          <div className="msg-body">
+            <MarkdownContent content={assistant.content} />
+          </div>
         </div>
       ) : null}
     </article>
