@@ -88,6 +88,8 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
 
   const deadline = Date.now() + RUN_TIMEOUT_MS;
   let step = 0;
+  let lastToolSignature = '';
+  let repeatedToolCalls = 0;
 
   while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
@@ -157,6 +159,16 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
 
       const displayCommand =
         tool === 'read_file' ? `read_file ${command}` : tool === 'write_file' ? `write_file ${command}` : command;
+
+      const toolSignature = `${tool}|${displayCommand}|${JSON.stringify(args)}`;
+      if (toolSignature === lastToolSignature) repeatedToolCalls += 1;
+      else {
+        lastToolSignature = toolSignature;
+        repeatedToolCalls = 1;
+      }
+      if (repeatedToolCalls >= 3) {
+        throw new Error('检测到连续重复执行同一条命令，已终止本次分析');
+      }
 
       yield {
         type: 'tool_call',
