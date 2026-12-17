@@ -33,6 +33,16 @@ function withDeadline<T>(promise: Promise<T>, deadline: number): Promise<T> {
   });
 }
 
+function normalizeToolOutput(output: string): string {
+  return output
+    .replace(/duration_ms: \d+/g, 'duration_ms: #')
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g, '#')
+    .replace(/\b\d+(?:\.\d+)?(?:ms|s|m|h|d)\b/g, '#')
+    .replace(/\b\d{2}:\d{2}:\d{2}\b/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatExec(result: {
   stdout: string;
   stderr: string;
@@ -88,8 +98,8 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
 
   const deadline = Date.now() + RUN_TIMEOUT_MS;
   let step = 0;
-  const toolHistory: string[] = [];
-  const toolCounts = new Map<string, number>();
+  const lastToolOutputs = new Map<string, string>();
+  let forceFinal = false;
 
   while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
@@ -104,13 +114,17 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       model: input.provider.model,
       temperature: input.provider.temperature,
       messages,
-      tools: input.provider.supportsTools ? tools : undefined,
+      tools: forceFinal ? undefined : input.provider.supportsTools ? tools : undefined,
       signal: input.signal,
     })) {
       if (event.type === 'token') yield { type: 'token', text: event.text };
       else result = event.result;
     }
     if (!result) throw new Error('模型没有返回结果');
+    if (forceFinal) {
+      yield { type: 'final', content: result.content || '（模型没有返回最终结论）' };
+      return;
+    }
     if (!result.toolCalls.length) {
       yield { type: 'final', content: result.content || '（模型没有返回内容）' };
       return;
@@ -127,6 +141,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       })),
     });
 
+    let madeNoProgress = false;
     for (const call of toolCalls) {
       if (input.signal.aborted) throw new Error('任务已取消');
       if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
@@ -164,29 +179,6 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         tool === 'write_file'
           ? `write_file|${command}|${typeof args.content === 'string' ? args.content : ''}`
           : `${tool}|${displayCommand}`;
-      const history = [...toolHistory, toolSignature];
-      const count = history.length;
-      const consecutive =
-        count >= 3 &&
-        history[count - 3] === toolSignature &&
-        history[count - 2] === toolSignature;
-      const cycle2 =
-        count >= 4 &&
-        history[count - 4] === history[count - 2] &&
-        history[count - 3] === history[count - 1];
-      const cycle3 =
-        count >= 6 &&
-        history[count - 6] === history[count - 3] &&
-        history[count - 5] === history[count - 2] &&
-        history[count - 4] === history[count - 1];
-      const priorCount = toolCounts.get(toolSignature) ?? 0;
-      const repeatedOverall = priorCount >= 2;
-      if (consecutive || cycle2 || cycle3 || repeatedOverall) {
-        throw new Error('检测到模型陷入重复工具调用循环，已终止本次分析');
-      }
-      toolCounts.set(toolSignature, priorCount + 1);
-      toolHistory.push(toolSignature);
-      if (toolHistory.length > 8) toolHistory.shift();
 
       yield {
         type: 'tool_call',
@@ -328,6 +320,22 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         durationMs,
       };
       messages.push({ role: 'tool', tool_call_id: callId, content: output });
+
+      if (decision.action === 'allow' && tool !== 'write_file') {
+        const normalized = normalizeToolOutput(output);
+        const previous = lastToolOutputs.get(toolSignature);
+        if (previous !== undefined && previous === normalized) madeNoProgress = true;
+        lastToolOutputs.set(toolSignature, normalized);
+      }
+    }
+
+    if (madeNoProgress) {
+      messages.push({
+        role: 'user',
+        content:
+          '上一条工具调用的结果与之前相同，没有获得新的信息。请停止轮询，不要再次调用工具，直接基于已有证据给出最终结论。',
+      });
+      forceFinal = true;
     }
   }
 }

@@ -41,6 +41,46 @@ const server = http.createServer((request, response) => {
       Connection: 'keep-alive',
     });
 
+    if (
+      /轮询测试|poll/i.test(userText) ||
+      messages.some(
+        (message) =>
+          message.role === 'user' && typeof message.content === 'string' && message.content.includes('没有获得新的信息'),
+      )
+    ) {
+      if (!Array.isArray(payload.tools) || payload.tools.length === 0) {
+        const final = '### 结论\n\n已停止轮询，基于当前证据给出结论：资源仍处于过渡状态，需要稍后再检查。';
+        for (const char of final) {
+          sendChunk(response, { choices: [{ delta: { content: char } }] });
+        }
+        sendChunk(response, { choices: [{ delta: {}, finish_reason: 'stop' }] });
+        response.write('data: [DONE]\n\n');
+        response.end();
+        return;
+      }
+      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '我再检查一次。' } }] });
+      sendChunk(response, {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_mock_poll_' + Date.now(),
+                  type: 'function',
+                  function: { name: 'ssh_run', arguments: JSON.stringify({ command: 'uptime', purpose: '轮询测试' }) },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+      response.write('data: [DONE]\n\n');
+      response.end();
+      return;
+    }
+
     if (!hasToolResult) {
       const command = userText.includes('写文件')
         ? 'rm -rf /tmp/mock-test'
@@ -68,86 +108,6 @@ const server = http.createServer((request, response) => {
       });
       sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
       sendChunk(response, { usage: { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150 } });
-      response.write('data: [DONE]\n\n');
-      response.end();
-      return;
-    }
-
-    if (/长循环测试|longloop/i.test(userText)) {
-      const toolCount = messages.filter((message) => message.role === 'tool').length;
-      const commands = ['uptime', 'date', 'whoami', 'uname -a'];
-      const command = commands[toolCount % commands.length];
-      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '继续检查。' } }] });
-      sendChunk(response, {
-        choices: [
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'call_mock_longloop_' + Date.now(),
-                  type: 'function',
-                  function: { name: 'ssh_run', arguments: JSON.stringify({ command, purpose: '长循环测试' }) },
-                },
-              ],
-            },
-          },
-        ],
-      });
-      sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
-      sendChunk(response, { usage: { prompt_tokens: 160, completion_tokens: 40, total_tokens: 200 } });
-      response.write('data: [DONE]\n\n');
-      response.end();
-      return;
-    }
-
-    if (/交替测试|alternate/i.test(userText)) {
-      const toolCount = messages.filter((message) => message.role === 'tool').length;
-      const command = toolCount % 2 === 0 ? 'uptime' : 'date';
-      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '我再换一个角度确认。' } }] });
-      sendChunk(response, {
-        choices: [
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'call_mock_alternate_' + Date.now(),
-                  type: 'function',
-                  function: { name: 'ssh_run', arguments: JSON.stringify({ command, purpose: '交替测试' }) },
-                },
-              ],
-            },
-          },
-        ],
-      });
-      sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
-      sendChunk(response, { usage: { prompt_tokens: 160, completion_tokens: 40, total_tokens: 200 } });
-      response.write('data: [DONE]\n\n');
-      response.end();
-      return;
-    }
-
-    if (/重复测试|repeat/i.test(userText)) {
-      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '我再确认一下。' } }] });
-      sendChunk(response, {
-        choices: [
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'call_mock_repeat_' + Date.now(),
-                  type: 'function',
-                  function: { name: 'ssh_run', arguments: JSON.stringify({ command: 'uptime', purpose: '重复测试' }) },
-                },
-              ],
-            },
-          },
-        ],
-      });
-      sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
-      sendChunk(response, { usage: { prompt_tokens: 160, completion_tokens: 40, total_tokens: 200 } });
       response.write('data: [DONE]\n\n');
       response.end();
       return;
