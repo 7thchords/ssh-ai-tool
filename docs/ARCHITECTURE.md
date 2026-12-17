@@ -97,7 +97,7 @@ Electron main
 
 1. 前端 `POST /api/chat`（机器、模型、模式、消息、可选 sessionId）
 2. 服务端创建/复用 `Session`，创建 `RunRecord` 和 `Turn`
-3. `runAgent` 把系统提示、最近历史、用户消息发给模型
+3. `runAgent` 把系统提示、最近历史、用户消息发给模型；单次分析不限制工具调用次数，但总时长超过 5 分钟会自动终止（`SSH_AI_RUN_TIMEOUT_MS` 可覆盖）
 4. 模型返回工具调用：
    - `ssh_run`：SSH 执行命令
    - `read_file`：读文件

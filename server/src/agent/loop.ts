@@ -6,7 +6,10 @@ import { buildSystemPrompt } from './prompt.js';
 import { buildTools, TOOL_NAMES } from './tools.js';
 import { evaluate, type PolicyDecision, type Risk } from '../ssh/policy.js';
 
-const MAX_STEPS = 30;
+const configuredTimeout = Number(process.env.SSH_AI_RUN_TIMEOUT_MS);
+export const RUN_TIMEOUT_MS =
+  Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 5 * 60_000;
+export const RUN_TIMEOUT_MESSAGE = '单次分析超过 5 分钟，已自动终止';
 const MAX_FILE_BYTES = 200_000;
 
 function truncate(text: string, max = 12_000): string {
@@ -14,6 +17,20 @@ function truncate(text: string, max = 12_000): string {
   const head = text.slice(0, max - 3200);
   const tail = text.slice(-3000);
   return `${head}\n\n... [输出过长，已截断 ${text.length - max} 字符] ...\n\n${tail}`;
+}
+
+function withDeadline<T>(promise: Promise<T>, deadline: number): Promise<T> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return Promise.reject(new Error(RUN_TIMEOUT_MESSAGE));
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(RUN_TIMEOUT_MESSAGE)), remaining);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }
 
 function formatExec(result: {
@@ -69,9 +86,14 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
   }
   messages.push({ role: 'user', content: input.userText });
 
-  for (let step = 0; step < MAX_STEPS; step++) {
+  const deadline = Date.now() + RUN_TIMEOUT_MS;
+  let step = 0;
+
+  while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
-    yield { type: 'step', index: step + 1 };
+    if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
+    step += 1;
+    yield { type: 'step', index: step };
 
     let result: StreamResult | undefined;
     for await (const event of streamChat({
@@ -105,6 +127,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
 
     for (const call of toolCalls) {
       if (input.signal.aborted) throw new Error('任务已取消');
+      if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
       const callId = call.id;
       const tool = call.name;
       const args = parseArgs(call.arguments);
@@ -198,12 +221,27 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       const started = Date.now();
       try {
         if (tool === 'ssh_run') {
-          const execResult = await ssh.run(machine, mode, input.credential, input.secret, command, 60_000);
+          const remainingMs = Math.max(1, deadline - Date.now());
+          if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
+          const execResult = await withDeadline(
+            ssh.run(
+              machine,
+              mode,
+              input.credential,
+              input.secret,
+              command,
+              Math.min(60_000, remainingMs),
+            ),
+            deadline,
+          );
           output = formatExec(execResult);
           exitCode = execResult.code;
           durationMs = execResult.durationMs;
         } else if (tool === 'read_file') {
-          const content = await ssh.readFile(machine, mode, input.credential, input.secret, command, 20_000);
+          const content = await withDeadline(
+            ssh.readFile(machine, mode, input.credential, input.secret, command, 20_000),
+            deadline,
+          );
           output = truncate(content);
           exitCode = 0;
           durationMs = Date.now() - started;
@@ -213,6 +251,8 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
           if (content.length > MAX_FILE_BYTES) throw new Error('文件内容超过 200KB 限制');
           const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
           const backup = `${command}.ai-bak-${stamp}`;
+          const remainingMs = Math.max(1, deadline - Date.now());
+          if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
           await ssh
             .run(
               machine,
@@ -220,10 +260,13 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
               input.credential,
               input.secret,
               `if [ -e ${shellQuote(command)} ]; then cp -a ${shellQuote(command)} ${shellQuote(backup)}; fi`,
-              30_000,
+              Math.min(30_000, remainingMs),
             )
             .catch(() => undefined);
-          await ssh.writeFile(machine, mode, input.credential, input.secret, command, content);
+          await withDeadline(
+            ssh.writeFile(machine, mode, input.credential, input.secret, command, content),
+            deadline,
+          );
           output = `已写入 ${command}（如原文件存在，备份在 ${backup}）`;
           exitCode = 0;
           durationMs = Date.now() - started;
@@ -257,11 +300,6 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       messages.push({ role: 'tool', tool_call_id: callId, content: output });
     }
   }
-
-  yield {
-    type: 'final',
-    content: '（已达到单轮最大工具调用次数，先停在这里。请缩小问题范围，或把任务拆成几步再试。）',
-  };
 }
 
 export type { AgentEvent, AuditRecord };

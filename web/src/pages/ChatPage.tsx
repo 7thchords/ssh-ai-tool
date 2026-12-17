@@ -643,9 +643,25 @@ export default function ChatPage({
       case 'error':
         assistantIdRef.current = null;
         setItems((prev) => [
-          ...prev.map((item) =>
-            item.kind === 'assistant' && item.streaming ? { ...item, streaming: false } : item,
-          ),
+          ...prev.map((item) => {
+            if (item.kind === 'assistant' && item.streaming) {
+              return {
+                ...item,
+                streaming: false,
+                final: true,
+                interrupted: true,
+                content: item.content || '已停止当前任务。',
+              };
+            }
+            if (item.kind === 'tool' && (item.status === 'running' || item.status === 'waiting')) {
+              const approval =
+                item.approval?.status === 'pending'
+                  ? { ...item.approval, status: 'denied' as const }
+                  : item.approval;
+              return { ...item, status: 'stopped' as const, approval };
+            }
+            return item;
+          }),
           { kind: 'error', id: uid(), content: data.message },
         ]);
         break;

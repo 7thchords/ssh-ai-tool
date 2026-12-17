@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { AppContext } from '../context.js';
 import { now, resolveAccount, secretKeyForProvider } from '../context.js';
-import { runAgent } from '../agent/loop.js';
+import { runAgent, RUN_TIMEOUT_MESSAGE, RUN_TIMEOUT_MS } from '../agent/loop.js';
 import type { ApprovalRequest } from '../agent/types.js';
 import { archiveTurn } from '../archive.js';
 import type { ChatMessage, Mode, RunRecord, Session, Turn } from '../types.js';
@@ -160,6 +160,13 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const controller = new AbortController();
     activeRuns.set(run.id, controller);
 
+    let timeoutTriggered = false;
+    const timeoutTimer = setTimeout(() => {
+      timeoutTriggered = true;
+      controller.abort();
+    }, RUN_TIMEOUT_MS);
+    timeoutTimer.unref?.();
+
     const heartbeat = setInterval(() => {
       if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.write(': ping\n\n');
     }, 15_000);
@@ -258,12 +265,17 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       }
     } catch (error) {
       const aborted = controller.signal.aborted;
-      run.status = aborted ? 'cancelled' : 'error';
-      turn.status = aborted ? 'cancelled' : 'error';
+      run.status = timeoutTriggered ? 'error' : aborted ? 'cancelled' : 'error';
+      turn.status = timeoutTriggered ? 'error' : aborted ? 'cancelled' : 'error';
       turn.endedAt = now();
-      if (!aborted) sseSend(reply, 'error', { type: 'error', message: error instanceof Error ? error.message : String(error) });
+      if (timeoutTriggered) {
+        sseSend(reply, 'error', { type: 'error', message: RUN_TIMEOUT_MESSAGE });
+      } else if (!aborted) {
+        sseSend(reply, 'error', { type: 'error', message: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
       clearInterval(heartbeat);
+      clearTimeout(timeoutTimer);
       run.endedAt = turn.endedAt ?? now();
       if (finalText) {
         const assistantMessage: ChatMessage = {

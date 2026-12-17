@@ -8,6 +8,7 @@
 - 模型：任何 OpenAI 兼容接口；要执行 SSH 操作需要支持 tool calling。默认预置 DeepSeek，也支持本地 vLLM
 - 对话排版：AI 回答支持 Markdown 标题、加粗、行内代码和代码块渲染
 - 界面主题：保留暗色主题，新增白底黑字的亮色主题，侧边栏底部可切换，选择会记住
+- 单次分析最长 5 分钟，超时自动终止并解锁输入框，不再限制工具调用次数
 - 任务停止：模型或工具卡住时可停止当前任务，保留已有对话，输入框立即恢复，可继续发送新消息
 
 源码结构和数据流说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -160,6 +161,7 @@ sudo restorecon -Rv /home/ai_ro/.ssh
 | `SSH_AI_USE_SANDBOX=1` | 打开 Chromium 沙箱（默认关闭，见下方说明） |
 | `SSH_AI_DISABLE_GPU=1` | 关闭 GPU 加速，显卡/远程桌面环境异常时用 |
 | `SSH_AI_LOG_LEVEL` | 日志级别，命令行默认 `info`，桌面端默认 `warn` |
+| `SSH_AI_RUN_TIMEOUT_MS` | 单次分析超时时间，默认 `300000`（5 分钟） |
 | `SSH_AI_SMOKE=1` | 启动后自动退出，用于自检 |
 | `HTTPS_PROXY` / `HTTP_PROXY` | 模型请求使用的 HTTP/HTTPS 代理；未设置时 Windows 会自动读取系统代理 |
 
