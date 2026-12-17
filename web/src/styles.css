@@ -919,6 +919,56 @@ tbody tr:hover {
   word-break: normal;
 }
 
+.markdown-body .code-block {
+  margin: 0.7em 0 0.9em;
+  border: 1px solid #2a394e;
+  border-radius: 10px;
+  background: #0e1622;
+  overflow: hidden;
+}
+
+.markdown-body .code-block pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.code-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 9px 5px 12px;
+  background: #141d2b;
+  border-bottom: 1px solid #2a394e;
+  color: #8a94a6;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.code-lang {
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.code-copy {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px 8px;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.code-copy:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+
 .streaming-dot {
   width: 6px;
   height: 6px;
@@ -1466,6 +1516,21 @@ tbody tr:hover {
 
 .history-bar .muted {
   font-size: 11.5px;
+}
+
+.history-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 4px 0 10px;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: #9fc2ff;
+  background: rgba(79, 140, 255, 0.07);
+  border: 1px solid rgba(79, 140, 255, 0.25);
+  border-radius: 8px;
 }
 
 .turn-check {
@@ -2108,6 +2173,34 @@ tbody tr:hover {
   color: #1f2937;
 }
 
+:root[data-theme='light'] .markdown-body .code-block {
+  background: #f3f6fb;
+  border-color: #dbe4f0;
+}
+
+:root[data-theme='light'] .code-block-head {
+  background: #eef3fa;
+  border-bottom-color: #dbe4f0;
+  color: #64748b;
+}
+
+:root[data-theme='light'] .code-copy {
+  background: #ffffff;
+  border-color: #dbe4f0;
+  color: #475569;
+}
+
+:root[data-theme='light'] .code-copy:hover {
+  background: #f4f6fa;
+  color: #0f172a;
+}
+
+:root[data-theme='light'] .history-context-bar {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.07);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
 :root[data-theme='light'] .tool-name {
   color: #1d4ed8;
   background: rgba(37, 99, 235, 0.08);
@@ -2254,4 +2347,3 @@ tbody tr:hover {
 :root[data-theme='light'] .focus-row {
   background: rgba(37, 99, 235, 0.06);
 }
-

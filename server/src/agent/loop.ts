@@ -91,9 +91,23 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
   });
 
   const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
-  for (const item of input.history.slice(-12)) {
-    messages.push({ role: item.role, content: item.content });
+  for (const item of input.history.slice(-40)) {
+    const modeLabel = item.mode === 'rw' ? '读写' : item.mode === 'ro' ? '只读' : '';
+    messages.push({
+      role: item.role,
+      content: modeLabel ? `【历史消息 · 当时模式：${modeLabel}】\n${item.content}` : item.content,
+    });
   }
+  const currentMode = mode === 'rw' ? '读写（rw）' : '只读（ro）';
+  messages.push({
+    role: 'system',
+    content:
+      `【本轮权限预检】当前模式：${currentMode}。请在做任何判断前先确认本结果，不要根据历史消息推断当前模式。` +
+      (mode === 'rw'
+        ? '你可以执行写操作，写操作会先请求用户审批。除非用户明确要求“只给命令、不要执行”，否则应直接使用工具执行；不要要求用户自己执行，也不要要求用户切换到读写模式。'
+        : '只允许诊断和读取；不要尝试写操作，也不要要求用户切换到其他模式。') +
+      ' 历史消息中的模式标签只代表当时那一轮，不代表当前。',
+  });
   messages.push({ role: 'user', content: input.userText });
 
   const deadline = Date.now() + RUN_TIMEOUT_MS;

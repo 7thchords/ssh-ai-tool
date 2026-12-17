@@ -72,7 +72,7 @@ ssh-ai/
         SettingsPage.tsx     模型设置
       components/
         Modal.tsx
-        MarkdownContent.tsx AI 回答的 Markdown 渲染（标题/加粗/代码）
+        MarkdownContent.tsx AI 回答的 Markdown 渲染（标题/加粗/代码，代码块一键复制）
         TurnTranscript.tsx   归档对话卡片（用户/命令/回答/勾选）
       styles.css
   scripts/                   启动、mock、冒烟测试、截图脚本
@@ -95,9 +95,9 @@ Electron main
 
 ## 5. 一次对话的流程
 
-1. 前端 `POST /api/chat`（机器、模型、模式、消息、可选 sessionId）
+1. 前端 `POST /api/chat`（机器、模型、模式、消息、可选 sessionId、可选 contextTurnIds）
 2. 服务端创建/复用 `Session`，创建 `RunRecord` 和 `Turn`
-3. `runAgent` 把系统提示、最近历史、用户消息发给模型；单次分析不限制工具调用总数，但总时长超过 5 分钟会自动终止（`SSH_AI_RUN_TIMEOUT_MS` 可覆盖）。同一只读命令返回的结果如果只有 AGE、时间、耗时等非关键变化，会被判断为没有新信息：注入“停止轮询”提示，并在下一次模型调用时移除工具，强制模型基于现有证据给出最终结论
+3. 服务端把历史消息标注当时模式；`runAgent` 在历史之后、当前用户消息之前注入“本轮权限预检”（当前只读/读写、允许的操作，以及不得从历史推断当前模式）。单次分析不限制工具调用总数，但总时长超过 5 分钟会自动终止（`SSH_AI_RUN_TIMEOUT_MS` 可覆盖）。同一只读命令返回的结果如果只有 AGE、时间、耗时等非关键变化，会被判断为没有新信息：注入“停止轮询”提示，并在下一次模型调用时移除工具，强制模型基于现有证据给出最终结论
 4. 模型返回工具调用：
    - `ssh_run`：SSH 执行命令
    - `read_file`：读文件
@@ -215,8 +215,9 @@ userdata/
 - `App.tsx` 让 `ChatPage` 常驻，只切换显示，保证输入框、消息、会话和运行中的任务不被卸载
 - 主题通过 `html[data-theme='light'|'dark']` 切换，暗色为默认，侧边栏底部按钮切换并用 `localStorage` 记住选择
 - 重启 Electron 后渲染进程状态清空，当前对话为空
-- 历史对话通过 `/api/history` 加载，每次 5 条，只用于查看和勾选，不进入当前模型上下文
+- 历史对话通过 `/api/history` 加载，每次 5 条，加载出来的条目会自动关联为上下文；后续发送会带上 `contextTurnIds`，服务端把这些历史对话与当前会话历史一起提供给模型
 - 多选单位是 AI 回答；勾选回答自动带上其前面的用户问题和命令，命令没有独立复选框
+- 代码块复制按钮由 `MarkdownContent.tsx` 的自定义 `pre` 渲染器提供，聊天消息和历史记录共用
 - 只允许同一会话内连续选择；`selection.ts` 负责处理区间和跨会话校验
 - 对话页和记录页各自维护选中状态，互不共享
 - 任务进行中或卡住时显示“停止”：中止当前 SSE/模型请求、取消后端 run、拒绝待审批工具，将当前回答标记为“已停止”，并立即恢复输入框；旧请求的迟到事件按 stream id 丢弃

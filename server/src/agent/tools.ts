@@ -5,8 +5,7 @@ const SSH_RUN: LlmToolDefinition = {
   type: 'function',
   function: {
     name: 'ssh_run',
-    description:
-      '在目标服务器上执行一条 shell 命令，返回退出码、stdout 和 stderr。只读模式只允许诊断类命令，写操作会被拒绝。',
+    description: '在目标服务器上执行一条 shell 命令，返回退出码、stdout 和 stderr。',
     parameters: {
       type: 'object',
       properties: {
@@ -52,7 +51,17 @@ const WRITE_FILE: LlmToolDefinition = {
 };
 
 export function buildTools(mode: Mode): LlmToolDefinition[] {
-  return mode === 'rw' ? [SSH_RUN, READ_FILE, WRITE_FILE] : [SSH_RUN, READ_FILE];
+  const sshRun: LlmToolDefinition = {
+    ...SSH_RUN,
+    function: {
+      ...SSH_RUN.function,
+      description:
+        mode === 'rw'
+          ? '当前是读写模式：可在目标服务器执行诊断和修改命令；修改操作会先请求用户审批。'
+          : '当前是只读模式：只允许诊断和查询命令，写操作会被拒绝。',
+    },
+  };
+  return mode === 'rw' ? [sshRun, READ_FILE, WRITE_FILE] : [sshRun, READ_FILE];
 }
 
 export const TOOL_NAMES = new Set(['ssh_run', 'read_file', 'write_file']);

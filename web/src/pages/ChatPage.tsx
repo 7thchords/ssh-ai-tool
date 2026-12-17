@@ -389,6 +389,7 @@ export default function ChatPage({
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [contextTurns, setContextTurns] = useState<Turn[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [summarizing, setSummarizing] = useState(false);
   const [shake, setShake] = useState(false);
@@ -499,6 +500,7 @@ export default function ChatPage({
     setSelected([]);
     setHistoryCursor(null);
     setHistoryLoaded(false);
+    setContextTurns([]);
     setSummaryNotice(null);
     setAlreadyIssues([]);
   };
@@ -719,6 +721,7 @@ export default function ChatPage({
           mode,
           message: text,
           sessionId,
+          contextTurnIds: contextTurns.map((turn) => turn.id),
         },
         (event, data) => {
           if (activeStreamRef.current !== streamId) return;
@@ -850,6 +853,11 @@ export default function ChatPage({
         return;
       }
       setItems((prev) => [...freshTurns.flatMap(turnToItems), ...prev]);
+      setContextTurns((prev) => {
+        const map = new Map(prev.map((turn) => [turn.id, turn]));
+        for (const turn of freshTurns) map.set(turn.id, turn);
+        return [...map.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+      });
       autoScrollRef.current = false;
       requestAnimationFrame(() => {
         if (listRef.current) listRef.current.scrollTop = 0;
@@ -1012,8 +1020,17 @@ export default function ChatPage({
                   ? '加载更早 5 条'
                   : '没有更早的对话'}
           </button>
-          <span className="muted">每次加载 5 条，可连续选择同一会话内的回答</span>
+          <span className="muted">每次加载 5 条，加载出的历史对话会自动关联为上下文</span>
         </div>
+
+        {contextTurns.length > 0 ? (
+          <div className="history-context-bar">
+            <span>已关联历史对话 {contextTurns.length} 条，后续消息会自动带上这些上下文。</span>
+            <button className="btn ghost small" onClick={() => setContextTurns([])} disabled={busy}>
+              取消关联
+            </button>
+          </div>
+        ) : null}
 
         {items.length === 0 ? (
           <div className="chat-empty">

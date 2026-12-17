@@ -41,7 +41,7 @@ export interface AgentRunInput {
   secret: string;
   provider: Provider;
   apiKey: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  history: Array<{ role: 'user' | 'assistant'; content: string; mode?: Mode }>;
   userText: string;
   ssh: import('../ssh/manager.js').SshManager;
   signal: AbortSignal;

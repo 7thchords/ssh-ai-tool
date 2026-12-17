@@ -4,6 +4,15 @@ function sendChunk(response, payload) {
   response.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
+function sendFinal(response, text) {
+  for (const char of text) {
+    sendChunk(response, { choices: [{ delta: { content: char } }] });
+  }
+  sendChunk(response, { choices: [{ delta: {}, finish_reason: 'stop' }] });
+  response.write('data: [DONE]\n\n');
+  response.end();
+}
+
 const server = http.createServer((request, response) => {
   if (request.method !== 'POST' || !request.url?.includes('/chat/completions')) {
     response.writeHead(404).end();
@@ -40,6 +49,23 @@ const server = http.createServer((request, response) => {
       'Cache-Control': 'no-cache',
       Connection: 'keep-alive',
     });
+
+    if (/模式测试|mode test/i.test(userText)) {
+      const preflight = [...messages]
+        .reverse()
+        .find((message) => message.role === 'system' && String(message.content || '').includes('本轮权限预检'));
+      const detected = String(preflight?.content || '').includes('读写（rw）') ? '读写' : '只读';
+      sendFinal(response, `模式预检：${detected}`);
+      return;
+    }
+
+    if (/历史上下文测试|history context/i.test(userText)) {
+      const hasHistory = messages.some(
+        (message) => message.role === 'user' && String(message.content || '').includes('历史标记ABC'),
+      );
+      sendFinal(response, hasHistory ? '已关联历史上下文' : '没有历史上下文');
+      return;
+    }
 
     if (
       /轮询测试|poll/i.test(userText) ||

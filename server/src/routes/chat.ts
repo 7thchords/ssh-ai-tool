@@ -108,11 +108,38 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     session.providerId = provider.id;
     session.updatedAt = now();
 
-    const history = ctx.store.data.messages
+    const requestedContextIds: string[] = Array.isArray(body.contextTurnIds)
+      ? Array.from(new Set(body.contextTurnIds.filter((id: unknown): id is string => typeof id === 'string')))
+      : [];
+    const contextTurns = requestedContextIds
+      .map((id) => ctx.store.data.turns.find((turn) => turn.id === id))
+      .filter(
+        (turn): turn is Turn =>
+          Boolean(
+            turn &&
+              turn.machineId === machine.id &&
+              turn.sessionId !== session!.id &&
+              turn.status === 'done',
+          ),
+      )
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+
+    const history: Array<{ role: 'user' | 'assistant'; content: string; mode: Mode }> = [];
+    for (const turn of contextTurns) {
+      const assistant = turn.events
+        .filter((event) => event.type === 'assistant')
+        .map((event) => event.content)
+        .join('\n');
+      if (!assistant.trim()) continue;
+      history.push({ role: 'user', content: turn.userText, mode: turn.mode });
+      history.push({ role: 'assistant', content: assistant, mode: turn.mode });
+    }
+    const sessionHistory = ctx.store.data.messages
       .filter((item) => item.sessionId === session!.id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .slice(-12)
-      .map((item) => ({ role: item.role, content: item.content }));
+      .map((item) => ({ role: item.role, content: item.content, mode: item.mode }));
+    history.push(...sessionHistory);
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
