@@ -73,6 +73,34 @@ const server = http.createServer((request, response) => {
       return;
     }
 
+    if (/长循环测试|longloop/i.test(userText)) {
+      const toolCount = messages.filter((message) => message.role === 'tool').length;
+      const commands = ['uptime', 'date', 'whoami', 'uname -a'];
+      const command = commands[toolCount % commands.length];
+      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '继续检查。' } }] });
+      sendChunk(response, {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_mock_longloop_' + Date.now(),
+                  type: 'function',
+                  function: { name: 'ssh_run', arguments: JSON.stringify({ command, purpose: '长循环测试' }) },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+      sendChunk(response, { usage: { prompt_tokens: 160, completion_tokens: 40, total_tokens: 200 } });
+      response.write('data: [DONE]\n\n');
+      response.end();
+      return;
+    }
+
     if (/交替测试|alternate/i.test(userText)) {
       const toolCount = messages.filter((message) => message.role === 'tool').length;
       const command = toolCount % 2 === 0 ? 'uptime' : 'date';

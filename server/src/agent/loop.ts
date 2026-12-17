@@ -89,6 +89,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
   const deadline = Date.now() + RUN_TIMEOUT_MS;
   let step = 0;
   const toolHistory: string[] = [];
+  const toolCounts = new Map<string, number>();
 
   while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
@@ -178,9 +179,12 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         history[count - 6] === history[count - 3] &&
         history[count - 5] === history[count - 2] &&
         history[count - 4] === history[count - 1];
-      if (consecutive || cycle2 || cycle3) {
+      const priorCount = toolCounts.get(toolSignature) ?? 0;
+      const repeatedOverall = priorCount >= 2;
+      if (consecutive || cycle2 || cycle3 || repeatedOverall) {
         throw new Error('检测到模型陷入重复工具调用循环，已终止本次分析');
       }
+      toolCounts.set(toolSignature, priorCount + 1);
       toolHistory.push(toolSignature);
       if (toolHistory.length > 8) toolHistory.shift();
 
