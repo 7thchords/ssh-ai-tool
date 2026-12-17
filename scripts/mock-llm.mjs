@@ -73,6 +73,33 @@ const server = http.createServer((request, response) => {
       return;
     }
 
+    if (/交替测试|alternate/i.test(userText)) {
+      const toolCount = messages.filter((message) => message.role === 'tool').length;
+      const command = toolCount % 2 === 0 ? 'uptime' : 'date';
+      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '我再换一个角度确认。' } }] });
+      sendChunk(response, {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_mock_alternate_' + Date.now(),
+                  type: 'function',
+                  function: { name: 'ssh_run', arguments: JSON.stringify({ command, purpose: '交替测试' }) },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      sendChunk(response, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+      sendChunk(response, { usage: { prompt_tokens: 160, completion_tokens: 40, total_tokens: 200 } });
+      response.write('data: [DONE]\n\n');
+      response.end();
+      return;
+    }
+
     if (/重复测试|repeat/i.test(userText)) {
       sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '我再确认一下。' } }] });
       sendChunk(response, {

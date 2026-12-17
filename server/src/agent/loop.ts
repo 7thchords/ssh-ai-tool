@@ -88,8 +88,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
 
   const deadline = Date.now() + RUN_TIMEOUT_MS;
   let step = 0;
-  let lastToolSignature = '';
-  let repeatedToolCalls = 0;
+  const toolHistory: string[] = [];
 
   while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
@@ -160,15 +159,30 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       const displayCommand =
         tool === 'read_file' ? `read_file ${command}` : tool === 'write_file' ? `write_file ${command}` : command;
 
-      const toolSignature = `${tool}|${displayCommand}|${JSON.stringify(args)}`;
-      if (toolSignature === lastToolSignature) repeatedToolCalls += 1;
-      else {
-        lastToolSignature = toolSignature;
-        repeatedToolCalls = 1;
+      const toolSignature =
+        tool === 'write_file'
+          ? `write_file|${command}|${typeof args.content === 'string' ? args.content : ''}`
+          : `${tool}|${displayCommand}`;
+      const history = [...toolHistory, toolSignature];
+      const count = history.length;
+      const consecutive =
+        count >= 3 &&
+        history[count - 3] === toolSignature &&
+        history[count - 2] === toolSignature;
+      const cycle2 =
+        count >= 4 &&
+        history[count - 4] === history[count - 2] &&
+        history[count - 3] === history[count - 1];
+      const cycle3 =
+        count >= 6 &&
+        history[count - 6] === history[count - 3] &&
+        history[count - 5] === history[count - 2] &&
+        history[count - 4] === history[count - 1];
+      if (consecutive || cycle2 || cycle3) {
+        throw new Error('检测到模型陷入重复工具调用循环，已终止本次分析');
       }
-      if (repeatedToolCalls >= 3) {
-        throw new Error('检测到连续重复执行同一条命令，已终止本次分析');
-      }
+      toolHistory.push(toolSignature);
+      if (toolHistory.length > 8) toolHistory.shift();
 
       yield {
         type: 'tool_call',
