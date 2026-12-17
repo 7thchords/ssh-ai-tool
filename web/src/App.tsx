@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import ChatPage from './pages/ChatPage';
 import CredentialsPage from './pages/CredentialsPage';
 import IssuesPage from './pages/IssuesPage';
@@ -7,6 +7,7 @@ import RecordsPage from './pages/RecordsPage';
 import SettingsPage from './pages/SettingsPage';
 
 type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'issues' | 'records';
+type Theme = 'dark' | 'light';
 
 const NAV: Array<{ id: View; label: string; icon: string }> = [
   { id: 'chat', label: '对话', icon: '◈' },
@@ -19,8 +20,16 @@ const NAV: Array<{ id: View; label: string; icon: string }> = [
 
 export default function App() {
   const [view, setView] = useState<View>(() => (localStorage.getItem('ssh-ai-view') as View) || 'chat');
+  const [theme, setTheme] = useState<Theme>(() =>
+    localStorage.getItem('ssh-ai-theme') === 'light' ? 'light' : 'dark',
+  );
   const [issueFocusId, setIssueFocusId] = useState<string | null>(null);
   const [recordsFocus, setRecordsFocus] = useState<{ issueId: string } | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('ssh-ai-theme', theme);
+  }, [theme]);
 
   const navigate = (next: View) => {
     localStorage.setItem('ssh-ai-view', next);
@@ -73,9 +82,20 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="sidebar-foot">
-          <div className="dot" />
-          本机运行 · 仅监听 127.0.0.1
+        <div className="sidebar-bottom">
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
+            title="切换界面主题"
+          >
+            {theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'}
+          </button>
+
+          <div className="sidebar-foot">
+            <div className="dot" />
+            本机运行 · 仅监听 127.0.0.1
+          </div>
         </div>
       </aside>
 
