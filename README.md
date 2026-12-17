@@ -7,6 +7,7 @@
 - 后端：Node + Fastify + ssh2
 - 模型：任何 OpenAI 兼容接口；要执行 SSH 操作需要支持 tool calling。默认预置 DeepSeek，也支持本地 vLLM
 - 对话排版：AI 回答支持 Markdown 标题、加粗、行内代码和代码块渲染
+- 任务停止：模型或工具卡住时可停止当前任务，保留已有对话，输入框立即恢复，可继续发送新消息
 
 源码结构和数据流说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 

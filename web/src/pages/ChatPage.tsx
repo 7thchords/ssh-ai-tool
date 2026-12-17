@@ -6,9 +6,9 @@ import { MarkdownContent } from '../components/MarkdownContent';
 import { orderedSelectedIds, toggleTurnSelection } from '../selection';
 import type { IssueSummary, Machine, Mode, Provider, Turn } from '../types';
 
-type ToolStatus = 'waiting' | 'running' | 'ok' | 'error' | 'denied';
+type ToolStatus = 'waiting' | 'running' | 'ok' | 'error' | 'denied' | 'stopped';
 
-type ItemMeta = { runId?: string; sessionId?: string; historical?: boolean };
+type ItemMeta = { runId?: string; sessionId?: string; historical?: boolean; interrupted?: boolean };
 
 type Item =
   | ({ kind: 'user'; id: string; content: string; mode: Mode } & ItemMeta)
@@ -49,6 +49,8 @@ function statusLabel(status: ToolStatus): string {
       return '失败';
     case 'denied':
       return '已拒绝';
+    case 'stopped':
+      return '已停止';
   }
 }
 
@@ -185,6 +187,7 @@ function MessageRow({
           ) : null}
           <span>助手</span>
           {item.historical ? <span className="badge soft">历史</span> : null}
+          {item.interrupted ? <span className="badge warn-soft">已停止</span> : null}
           {item.streaming ? <span className="streaming-dot" /> : null}
         </div>
         <div className="msg-body">
@@ -398,10 +401,13 @@ export default function ChatPage({
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
+  const streamSeqRef = useRef(0);
+  const activeStreamRef = useRef<number | null>(null);
 
   const machine = machines.find((item) => item.id === machineId);
   const provider = providers.find((item) => item.id === providerId);
   const accountName = mode === 'ro' ? machine?.roAccount : machine?.rwAccount;
+  const hasStreamingOutput = items.some((item) => item.kind === 'assistant' && item.streaming);
 
   const selectableTurns = useMemo(() => {
     const map = new Map<string, { id: string; sessionId: string; hasUser: boolean; hasAssistant: boolean }>();
@@ -414,7 +420,13 @@ export default function ChatPage({
         hasAssistant: false,
       };
       if (item.kind === 'user') info.hasUser = true;
-      if (item.kind === 'assistant' && item.final === true && !item.streaming && item.content.trim()) {
+      if (
+        item.kind === 'assistant' &&
+        item.final === true &&
+        !item.streaming &&
+        !item.interrupted &&
+        item.content.trim()
+      ) {
         info.hasAssistant = true;
       }
       map.set(item.runId, info);
@@ -468,9 +480,17 @@ export default function ChatPage({
   }, [items, busy]);
 
   const resetConversation = () => {
+    const activeRun = runIdRef.current;
+    activeStreamRef.current = null;
+    abortRef.current?.abort();
+    abortRef.current = null;
     assistantIdRef.current = null;
     runIdRef.current = null;
     sessionIdRef.current = null;
+    setBusy(false);
+    if (activeRun) {
+      void api(`/api/runs/${activeRun}/cancel`, { method: 'POST' }).catch(() => undefined);
+    }
     autoScrollRef.current = true;
     setItems([]);
     setSessionId(undefined);
@@ -673,6 +693,8 @@ export default function ChatPage({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const streamId = ++streamSeqRef.current;
+    activeStreamRef.current = streamId;
     try {
       await streamChatRequest(
         {
@@ -682,29 +704,87 @@ export default function ChatPage({
           message: text,
           sessionId,
         },
-        handleEvent,
+        (event, data) => {
+          if (activeStreamRef.current !== streamId) return;
+          handleEvent(event, data);
+        },
         controller.signal,
       );
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
+      if (activeStreamRef.current === streamId && (err as Error).name !== 'AbortError') {
         setItems((prev) => [...prev, { kind: 'error', id: uid(), content: (err as Error).message }]);
       }
     } finally {
-      abortRef.current = null;
-      assistantIdRef.current = null;
-      setBusy(false);
+      if (activeStreamRef.current === streamId) {
+        activeStreamRef.current = null;
+        abortRef.current = null;
+        assistantIdRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
   const stop = async () => {
-    assistantIdRef.current = null;
-    setItems((prev) =>
-      prev.map((item) => (item.kind === 'assistant' && item.streaming ? { ...item, streaming: false } : item)),
-    );
-    if (runId) {
-      await api(`/api/runs/${runId}/cancel`, { method: 'POST' }).catch(() => undefined);
-    }
+    const activeRun = runIdRef.current ?? runId ?? null;
+    const activeSession = sessionIdRef.current ?? sessionId ?? null;
+    activeStreamRef.current = null;
     abortRef.current?.abort();
+    abortRef.current = null;
+    assistantIdRef.current = null;
+    runIdRef.current = null;
+    setBusy(false);
+    setRunId(undefined);
+    setError('');
+
+    setItems((prev) => {
+      let hadStreaming = false;
+      const next: Item[] = prev.map((item) => {
+        if (item.kind === 'assistant' && item.streaming) {
+          hadStreaming = true;
+          return {
+            ...item,
+            streaming: false,
+            final: true,
+            interrupted: true,
+            content: item.content || '已停止当前任务。',
+          };
+        }
+        if (item.kind === 'tool') {
+          const approval =
+            item.approval?.status === 'pending'
+              ? { ...item.approval, status: 'denied' as const }
+              : item.approval;
+          if (item.status === 'waiting' || item.status === 'running') {
+            return {
+              ...item,
+              status: 'stopped',
+              approval,
+              output: item.output ?? '已停止当前任务。',
+            };
+          }
+          return approval !== item.approval ? { ...item, approval } : item;
+        }
+        return item;
+      });
+
+      if (!hadStreaming) {
+        next.push({
+          kind: 'assistant',
+          id: uid(),
+          content: '已停止当前任务。',
+          streaming: false,
+          final: true,
+          interrupted: true,
+          runId: activeRun ?? undefined,
+          sessionId: activeSession ?? undefined,
+        });
+      }
+      return next;
+    });
+
+    if (activeRun) {
+      void api(`/api/runs/${activeRun}/cancel`, { method: 'POST' }).catch(() => undefined);
+    }
   };
 
   const decideApproval = async (approvalId: string, approved: boolean) => {
@@ -837,7 +917,7 @@ export default function ChatPage({
               {mode === 'ro' ? '只读' : '读写'} · {accountName || '未配置账号'}
             </span>
           ) : null}
-          {busy ? (
+          {busy || hasStreamingOutput ? (
             <button className="btn danger small" onClick={stop}>
               停止
             </button>

@@ -74,6 +74,11 @@ const server = http.createServer((request, response) => {
     }
 
     const toolMessage = [...messages].reverse().find((message) => message.role === 'tool')?.content || '';
+    if (/卡住测试|hang/i.test(userText)) {
+      sendChunk(response, { choices: [{ delta: { role: 'assistant', content: '正在分析中' } }] });
+      // Deliberately keep the stream open to test the Stop button.
+      return;
+    }
     const markdownAnswer = [
       '### 负载检查',
       '',
