@@ -1325,10 +1325,10 @@ tbody tr:hover {
 
 .composer-side {
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  flex-direction: row;
+  justify-content: flex-end;
   align-items: flex-end;
-  gap: 6px;
+  gap: 8px;
   padding: 4px 2px 4px 0;
 }
 
