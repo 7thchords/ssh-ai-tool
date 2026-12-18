@@ -1286,36 +1286,38 @@ tbody tr:hover {
 
 .composer {
   padding: 12px 24px 18px;
-  border-top: 1px solid var(--border-soft);
-  background: linear-gradient(180deg, rgba(10, 12, 16, 0.4), var(--bg));
+  background: var(--bg);
 }
 
 .composer-box {
   max-width: 920px;
   margin: 0 auto;
   display: flex;
-  gap: 12px;
+  flex-direction: column;
+  gap: 8px;
   background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 8px 10px 8px 14px;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  border: 0;
+  border-radius: 14px;
+  padding: 12px 14px 10px;
+  box-shadow: none;
 }
 
 .composer-box:focus-within {
-  border-color: rgba(79, 140, 255, 0.55);
-  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.08);
+  border: 0;
+  box-shadow: none;
 }
 
 .composer-box textarea {
-  flex: 1;
+  width: 100%;
+  flex: none;
   border: 0;
   background: transparent;
-  padding: 8px 0;
+  padding: 0;
   resize: none;
-  min-height: 52px;
+  min-height: 68px;
   max-height: 220px;
   box-shadow: none;
+  outline: none;
 }
 
 .composer-box textarea:focus {
@@ -1323,13 +1325,73 @@ tbody tr:hover {
   box-shadow: none;
 }
 
-.composer-side {
+.composer-toolbar {
   display: flex;
-  flex-direction: row;
-  justify-content: flex-end;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 4px 2px 4px 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.composer-toolbar-left,
+.composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.composer-toolbar-right {
+  margin-left: auto;
+}
+
+.composer-model {
+  display: flex;
+  align-items: center;
+}
+
+.composer-model select {
+  max-width: 260px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  padding: 5px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.composer-model select:hover {
+  background: var(--panel-2);
+}
+
+.send-arrow {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--accent);
+  color: #ffffff;
+  cursor: pointer;
+  transition: background 0.12s, opacity 0.12s;
+}
+
+.send-arrow:hover:not(:disabled) {
+  background: #6299ff;
+}
+
+.send-arrow:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.send-arrow svg {
+  width: 18px;
+  height: 18px;
 }
 
 .mode-hint {
@@ -2279,11 +2341,15 @@ tbody tr:hover {
 }
 
 :root[data-theme='light'] .composer {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.55), var(--bg));
+  background: var(--bg);
 }
 
 :root[data-theme='light'] .composer-box {
   background: #ffffff;
+}
+
+:root[data-theme='light'] .send-arrow:hover:not(:disabled) {
+  background: #1d4ed8;
 }
 
 :root[data-theme='light'] .modal-overlay {

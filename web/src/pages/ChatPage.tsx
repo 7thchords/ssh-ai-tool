@@ -944,16 +944,6 @@ export default function ChatPage({
             </button>
           </div>
 
-          <div className="field inline">
-            <span className="field-label">模型</span>
-            <select value={providerId} onChange={(event) => setProviderId(event.target.value)}>
-              {providers.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} · {item.model}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
 
         <div className="chat-head-right">
@@ -1064,7 +1054,7 @@ export default function ChatPage({
             <div className="chat-empty-mark">›_</div>
             <h2>选择机器，然后告诉我要查什么</h2>
             <p className="muted">
-              只读模式只能诊断，读写模式可以修改，但每个写操作都会先请求你的确认。
+              只读模式只能诊断；读写模式可修改，手动模式的写操作会先确认，完全权限直接执行。
             </p>
             {!machine ? (
               <div className="empty-actions">
@@ -1120,24 +1110,57 @@ export default function ChatPage({
             rows={3}
             disabled={busy}
           />
-          <div className="composer-side">
-            {mode === 'rw' ? (
-              <select
-                className={`permission-select ${permission === 'full' ? 'full' : ''}`}
-                value={permission}
-                onChange={(event) => setPermission(event.target.value === 'full' ? 'full' : 'manual')}
-                disabled={busy}
-                title="写操作确认方式"
+          <div className="composer-toolbar">
+            <div className="composer-toolbar-left">
+              {mode === 'rw' ? (
+                <select
+                  className={`permission-select ${permission === 'full' ? 'full' : ''}`}
+                  value={permission}
+                  onChange={(event) => setPermission(event.target.value === 'full' ? 'full' : 'manual')}
+                  disabled={busy}
+                  title="写操作确认方式"
+                >
+                  <option value="manual">手动模式</option>
+                  <option value="full">完全权限</option>
+                </select>
+              ) : (
+                <div className="mode-hint">只读模式</div>
+              )}
+            </div>
+            <div className="composer-toolbar-right">
+              <div className="composer-model">
+                <select
+                  value={providerId}
+                  onChange={(event) => setProviderId(event.target.value)}
+                  disabled={busy}
+                  title="选择模型"
+                >
+                  {providers.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} · {item.model}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                className="send-arrow"
+                onClick={requestSend}
+                disabled={busy || !input.trim() || !machine}
+                title="发送"
+                aria-label="发送"
               >
-                <option value="manual">手动模式</option>
-                <option value="full">完全权限</option>
-              </select>
-            ) : (
-              <div className="mode-hint">只读模式</div>
-            )}
-            <button className="btn primary" onClick={requestSend} disabled={busy || !input.trim() || !machine}>
-              发送
-            </button>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M12 19V5M6 11l6-6 6 6"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
       </div>
