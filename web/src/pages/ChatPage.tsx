@@ -425,15 +425,9 @@ export default function ChatPage({
   const provider = providers.find((item) => item.id === providerId);
   const accountName = mode === 'ro' ? machine?.roAccount : machine?.rwAccount;
   const hasStreamingOutput = items.some((item) => item.kind === 'assistant' && item.streaming);
-  const accessMode = mode === 'ro' ? 'ro' : permission === 'full' ? 'full' : 'manual';
-  const changeAccessMode = (value: string) => {
-    if (value === 'ro') {
-      setMode('ro');
-      setPermission('manual');
-      return;
-    }
-    setMode('rw');
-    setPermission(value === 'full' ? 'full' : 'manual');
+  const changeBaseMode = (next: Mode) => {
+    setMode(next);
+    if (next === 'ro') setPermission('manual');
   };
 
   const selectableTurns = useMemo(() => {
@@ -937,18 +931,17 @@ export default function ChatPage({
             </select>
           </div>
 
-          <div className="field inline" title="本次任务使用的权限模式">
-            <span className="field-label">模式</span>
-            <select
-              className={`mode-select ${accessMode === 'full' ? 'full' : ''}`}
-              value={accessMode}
-              onChange={(event) => changeAccessMode(event.target.value)}
+          <div className="segmented" title="本次任务使用的模式">
+            <button className={mode === 'ro' ? 'active' : ''} onClick={() => changeBaseMode('ro')} disabled={busy}>
+              只读
+            </button>
+            <button
+              className={mode === 'rw' ? 'active warning' : ''}
+              onClick={() => changeBaseMode('rw')}
               disabled={busy}
             >
-              <option value="ro">只读</option>
-              <option value="manual">手动模式</option>
-              <option value="full">完全权限</option>
-            </select>
+              读写
+            </button>
           </div>
 
           <div className="field inline">
@@ -966,8 +959,7 @@ export default function ChatPage({
         <div className="chat-head-right">
           {machine ? (
             <span className={`account-chip ${mode === 'rw' ? 'warning' : ''}`}>
-              {mode === 'ro' ? '只读' : permission === 'full' ? '完全权限' : '手动模式'} ·{' '}
-              {accountName || '未配置账号'}
+              {mode === 'ro' ? '只读' : '读写'} · {accountName || '未配置账号'}
             </span>
           ) : null}
           {busy || hasStreamingOutput ? (
@@ -1129,9 +1121,20 @@ export default function ChatPage({
             disabled={busy}
           />
           <div className="composer-side">
-            <div className={`mode-hint ${mode === 'rw' ? 'warning' : ''}`}>
-              {mode === 'ro' ? '只读模式' : permission === 'full' ? '完全权限' : '手动模式'}
-            </div>
+            {mode === 'rw' ? (
+              <select
+                className={`permission-select ${permission === 'full' ? 'full' : ''}`}
+                value={permission}
+                onChange={(event) => setPermission(event.target.value === 'full' ? 'full' : 'manual')}
+                disabled={busy}
+                title="写操作确认方式"
+              >
+                <option value="manual">手动模式</option>
+                <option value="full">完全权限</option>
+              </select>
+            ) : (
+              <div className="mode-hint">只读模式</div>
+            )}
             <button className="btn primary" onClick={requestSend} disabled={busy || !input.trim() || !machine}>
               发送
             </button>
