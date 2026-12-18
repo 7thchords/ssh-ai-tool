@@ -5,7 +5,7 @@ import { now, resolveAccount, secretKeyForProvider } from '../context.js';
 import { runAgent, RUN_TIMEOUT_MESSAGE, RUN_TIMEOUT_MS } from '../agent/loop.js';
 import type { ApprovalRequest } from '../agent/types.js';
 import { archiveTurn } from '../archive.js';
-import type { ChatMessage, Mode, RunRecord, Session, Turn } from '../types.js';
+import type { ChatMessage, Mode, PermissionMode, RunRecord, Session, Turn } from '../types.js';
 
 const pendingApprovals = new Map<string, (approved: boolean) => void>();
 const activeRuns = new Map<string, AbortController>();
@@ -66,6 +66,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const body = (request.body ?? {}) as any;
     const message = typeof body.message === 'string' ? body.message.trim() : '';
     const mode: Mode = body.mode === 'ro' ? 'ro' : 'rw';
+    const permission: PermissionMode = mode === 'rw' && body.permission === 'full' ? 'full' : 'manual';
     if (!message) return reply.code(400).send({ error: '消息不能为空' });
 
     const machine = ctx.store.data.machines.find((item) => item.id === body.machineId);
@@ -124,21 +125,26 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       )
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 
-    const history: Array<{ role: 'user' | 'assistant'; content: string; mode: Mode }> = [];
+    const history: Array<{
+      role: 'user' | 'assistant';
+      content: string;
+      mode: Mode;
+      permission?: PermissionMode;
+    }> = [];
     for (const turn of contextTurns) {
       const assistant = turn.events
         .filter((event) => event.type === 'assistant')
         .map((event) => event.content)
         .join('\n');
       if (!assistant.trim()) continue;
-      history.push({ role: 'user', content: turn.userText, mode: turn.mode });
-      history.push({ role: 'assistant', content: assistant, mode: turn.mode });
+      history.push({ role: 'user', content: turn.userText, mode: turn.mode, permission: turn.permission });
+      history.push({ role: 'assistant', content: assistant, mode: turn.mode, permission: turn.permission });
     }
     const sessionHistory = ctx.store.data.messages
       .filter((item) => item.sessionId === session!.id)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .slice(-12)
-      .map((item) => ({ role: item.role, content: item.content, mode: item.mode }));
+      .map((item) => ({ role: item.role, content: item.content, mode: item.mode, permission: item.permission }));
     history.push(...sessionHistory);
 
     const userMessage: ChatMessage = {
@@ -147,6 +153,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       role: 'user',
       content: message,
       mode,
+      permission,
       createdAt: now(),
     };
     ctx.store.data.messages.push(userMessage);
@@ -156,6 +163,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       sessionId: session.id,
       machineId: machine.id,
       mode,
+      permission,
       account: account.credential.username,
       status: 'running',
       startedAt: now(),
@@ -167,6 +175,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       sessionId: session.id,
       machineId: machine.id,
       mode,
+      permission,
       account: account.credential.username,
       startedAt: run.startedAt,
       status: 'running',
@@ -208,6 +217,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       runId: run.id,
       sessionId: session.id,
       mode,
+      permission,
       account: account.credential.username,
       machineId: machine.id,
       machineName: machine.name,
@@ -220,6 +230,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
         runId: run.id,
         machine,
         mode,
+        permission,
         account: account.credential.username,
         credential: account.credential,
         secret: account.secret,
@@ -311,6 +322,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
           role: 'assistant',
           content: finalText,
           mode,
+          permission,
           createdAt: now(),
         };
         ctx.store.data.messages.push(assistantMessage);

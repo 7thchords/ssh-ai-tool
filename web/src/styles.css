@@ -763,6 +763,12 @@ tbody tr:hover {
   cursor: not-allowed;
 }
 
+.mode-select.full {
+  color: #f3c47e;
+  border-color: rgba(240, 168, 60, 0.45);
+  background: rgba(240, 168, 60, 0.08);
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;
@@ -2133,6 +2139,12 @@ tbody tr:hover {
 :root[data-theme='light'] .segmented button.active.warning {
   background: rgba(245, 158, 11, 0.15);
   color: #92400e;
+}
+
+:root[data-theme='light'] .mode-select.full {
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.4);
+  background: rgba(245, 158, 11, 0.1);
 }
 
 :root[data-theme='light'] .msg.user .msg-body {

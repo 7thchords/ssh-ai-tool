@@ -1,4 +1,4 @@
-import type { Mode } from '../types.js';
+import type { Mode, PermissionMode } from '../types.js';
 import type { LlmToolDefinition } from './llm.js';
 
 const SSH_RUN: LlmToolDefinition = {
@@ -50,18 +50,31 @@ const WRITE_FILE: LlmToolDefinition = {
   },
 };
 
-export function buildTools(mode: Mode): LlmToolDefinition[] {
+export function buildTools(mode: Mode, permission: PermissionMode = 'manual'): LlmToolDefinition[] {
   const sshRun: LlmToolDefinition = {
     ...SSH_RUN,
     function: {
       ...SSH_RUN.function,
       description:
         mode === 'rw'
-          ? '当前是读写模式：可在目标服务器执行诊断和修改命令；修改操作会先请求用户审批。'
+          ? permission === 'full'
+            ? '当前是读写模式·完全权限：可在目标服务器执行诊断和修改命令；所有操作直接执行，无需用户确认。'
+            : '当前是读写模式·手动模式：读取类命令自动执行，修改命令会先请求用户确认。'
           : '当前是只读模式：只允许诊断和查询命令，写操作会被拒绝。',
     },
   };
-  return mode === 'rw' ? [sshRun, READ_FILE, WRITE_FILE] : [sshRun, READ_FILE];
+  const writeFile =
+    permission === 'full'
+      ? {
+          ...WRITE_FILE,
+          function: {
+            ...WRITE_FILE.function,
+            description:
+              '通过 SFTP 覆盖写入目标服务器上的文件。当前是完全权限模式，写入会直接执行，无需用户审批，写入前会尝试备份原文件。',
+          },
+        }
+      : WRITE_FILE;
+  return mode === 'rw' ? [sshRun, READ_FILE, writeFile] : [sshRun, READ_FILE];
 }
 
 export const TOOL_NAMES = new Set(['ssh_run', 'read_file', 'write_file']);

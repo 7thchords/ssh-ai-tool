@@ -1,4 +1,5 @@
 import type { Mode } from '../types.js';
+import path from 'node:path';
 
 export type Risk = 'L0' | 'L1' | 'L2' | 'L3';
 
@@ -25,6 +26,12 @@ const READ_ONLY_HEADS = new Set([
   'systemd-analyze', 'hostnamectl', 'timedatectl', 'localectl',
   'vmstat', 'iostat', 'mpstat', 'sar', 'pidstat', 'nproc', 'lscpu', 'lsmem',
   'lsusb', 'lspci', 'nginx', 'httpd', 'apachectl', 'crontab',
+]);
+
+const RW_READ_ONLY_HEADS = new Set([
+  ...READ_ONLY_HEADS,
+  'echo', 'printf', 'sleep', 'true', 'false', 'test', '[', '[[',
+  'awk', 'sed', 'curl', 'wget', 'bc', 'expr', 'seq',
 ]);
 
 const FOLLOW_FLAGS = new Set(['-f', '-F', '--follow', '--follow=name']);
@@ -125,15 +132,27 @@ function sub(tokens: string[], index = 1): string | undefined {
   return tokens[index];
 }
 
+function findSubcommand(tokens: string[], valueFlags: Set<string>): string | undefined {
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && valueFlags.has(token)) i += 1;
+      continue;
+    }
+    return token;
+  }
+  return undefined;
+}
+
 /**
  * Validate a single segment against read-only semantics.
  * Returns null when allowed, or a human readable denial reason.
  */
-function validateReadOnlySegment(tokens: string[]): string | null {
+function validateReadOnlySegment(tokens: string[], heads: Set<string> = READ_ONLY_HEADS): string | null {
   if (tokens.length === 0) return '空命令';
   const head = tokens[0];
   if (tokens.length > 400) return '命令过长';
-  if (!READ_ONLY_HEADS.has(head)) return `只读模式不允许命令：${head}`;
+  if (!heads.has(head)) return `只读模式不允许命令：${head}`;
 
   if (hasAny(tokens, ['sudo', 'su'])) return '只读模式不允许提权';
 
@@ -163,7 +182,27 @@ function validateReadOnlySegment(tokens: string[]): string | null {
     }
     case 'kubectl': {
       const allowed = new Set(['get', 'describe', 'logs', 'top', 'explain', 'api-resources', 'version']);
-      if (!allowed.has(sub(tokens) ?? '')) return 'kubectl 只允许查询类子命令';
+      const command = findSubcommand(
+        tokens,
+        new Set([
+          '--kubeconfig',
+          '--context',
+          '--namespace',
+          '-n',
+          '--server',
+          '-s',
+          '--token',
+          '--as',
+          '--as-group',
+          '--request-timeout',
+          '--certificate-authority',
+          '--client-certificate',
+          '--client-key',
+          '-v',
+          '--v',
+        ]),
+      );
+      if (!allowed.has(command ?? '')) return 'kubectl 只允许查询类子命令';
       if (hasAny(tokens, [...FOLLOW_FLAGS])) return 'kubectl 不允许跟随模式';
       return null;
     }
@@ -255,6 +294,46 @@ function validateReadOnlySegment(tokens: string[]): string | null {
       if (hasAny(tokens, ['-o', '--output'])) return 'sort 不允许写文件';
       return null;
     }
+    case 'curl': {
+      for (let i = 1; i < tokens.length; i += 1) {
+        const token = tokens[i];
+        const next = tokens[i + 1];
+        if (['-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '-F', '--form', '-T', '--upload-file', '-O', '--remote-name'].includes(token)) {
+          return 'curl 该参数会写入或发送数据';
+        }
+        if ((token === '-X' || token === '--request') && next && !/^(GET|HEAD)$/i.test(next)) {
+          return 'curl 只允许 GET/HEAD';
+        }
+        if ((token === '-o' || token === '--output') && next && next !== '/dev/null') {
+          return 'curl 写文件需要确认';
+        }
+      }
+      return null;
+    }
+    case 'wget': {
+      const writes = tokens.some((token) => token === '--post-data' || token === '--post-file');
+      if (writes) return 'wget 该参数会发送数据';
+      if (!tokens.includes('--spider') && !hasAny(tokens, ['-O', '--output-document'])) {
+        return 'wget 只允许 --spider 或输出到 /dev/null';
+      }
+      for (let i = 1; i < tokens.length; i += 1) {
+        if (['-O', '--output-document'].includes(tokens[i]) && tokens[i + 1] && tokens[i + 1] !== '/dev/null') {
+          return 'wget 写文件需要确认';
+        }
+      }
+      return null;
+    }
+    case 'sed': {
+      if (hasAny(tokens, ['-i', '--in-place'])) return 'sed -i 会修改文件';
+      return null;
+    }
+    case 'awk': {
+      const script = tokens.slice(1).join(' ');
+      if (/system\s*\(|getline|\bprint(?:f)?\b[^;\n]*>|\|/.test(script)) {
+        return 'awk 中包含执行或写入动作';
+      }
+      return null;
+    }
     case 'fuser': {
       if (hasAny(tokens, ['-k', '-K', '--kill'])) return 'fuser 不允许终止进程';
       return null;
@@ -279,6 +358,432 @@ export function evaluateReadOnly(command: string): PolicyDecision {
     if (reason) return { action: 'deny', risk: 'L2', reason };
   }
   return { action: 'allow', risk: 'L0', reason: '只读命令' };
+}
+
+interface ShellToken {
+  type: 'word' | 'op';
+  value: string;
+}
+
+function findCommandSubEnd(command: string, start: number): number {
+  if (command[start] !== '$' || command[start + 1] !== '(') return -1;
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = start + 1; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function findBacktickEnd(command: string, start: number): number {
+  for (let i = start + 1; i < command.length; i += 1) {
+    if (command[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (command[i] === '`') return i + 1;
+  }
+  return -1;
+}
+
+function lexShell(command: string): ShellToken[] | null {
+  const tokens: ShellToken[] = [];
+  let word = '';
+  let active = false;
+  let i = 0;
+  const pushWord = () => {
+    if (active) {
+      tokens.push({ type: 'word', value: word });
+      word = '';
+      active = false;
+    }
+  };
+
+  while (i < command.length) {
+    const ch = command[i];
+    if (/\s/.test(ch)) {
+      pushWord();
+      i += 1;
+      continue;
+    }
+    if (ch === '#' && !active) {
+      while (i < command.length && command[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      active = true;
+      i += 1;
+      while (i < command.length && command[i] !== "'") word += command[i++];
+      if (i >= command.length) return null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      active = true;
+      i += 1;
+      while (i < command.length && command[i] !== '"') {
+        if (command[i] === '\\' && i + 1 < command.length) {
+          word += command[i + 1];
+          i += 2;
+          continue;
+        }
+        if (command[i] === '$' && command[i + 1] === '(') {
+          const end = findCommandSubEnd(command, i);
+          if (end < 0) return null;
+          word += command.slice(i, end);
+          i = end;
+          continue;
+        }
+        word += command[i++];
+      }
+      if (i >= command.length) return null;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      if (i + 1 >= command.length) return null;
+      active = true;
+      word += command[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && command[i + 1] === '(') {
+      const end = findCommandSubEnd(command, i);
+      if (end < 0) return null;
+      active = true;
+      word += command.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '`') {
+      const end = findBacktickEnd(command, i);
+      if (end < 0) return null;
+      active = true;
+      word += command.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (!active && /[0-9]/.test(ch) && (command[i + 1] === '>' || command[i + 1] === '<')) {
+      const rest = command.slice(i);
+      const dup = rest.match(/^\d+>&[\d-]+/) || rest.match(/^\d+<&[\d-]+/);
+      if (dup) {
+        tokens.push({ type: 'op', value: 'dup' });
+        i += dup[0].length;
+        continue;
+      }
+      const redir = rest.match(/^\d+(?:>>|>|<)/);
+      if (redir) {
+        tokens.push({ type: 'op', value: redir[0] });
+        i += redir[0].length;
+        continue;
+      }
+    }
+    if (ch === '>' || ch === '<') {
+      pushWord();
+      if (ch === '>') {
+        if (command[i + 1] === '>') {
+          tokens.push({ type: 'op', value: '>>' });
+          i += 2;
+          continue;
+        }
+        if (command[i + 1] === '&') {
+          const dup = command.slice(i).match(/^>&[\d-]+/);
+          if (dup) {
+            tokens.push({ type: 'op', value: 'dup' });
+            i += dup[0].length;
+            continue;
+          }
+        }
+        tokens.push({ type: 'op', value: '>' });
+        i += 1;
+        continue;
+      }
+      if (command[i + 1] === '<') {
+        if (command[i + 2] === '<') {
+          tokens.push({ type: 'op', value: '<<<' });
+          i += 3;
+          continue;
+        }
+        tokens.push({ type: 'op', value: '<<' });
+        i += 2;
+        continue;
+      }
+      tokens.push({ type: 'op', value: '<' });
+      i += 1;
+      continue;
+    }
+    if (ch === '&') {
+      if (command[i + 1] === '&') {
+        pushWord();
+        tokens.push({ type: 'op', value: '&&' });
+        i += 2;
+        continue;
+      }
+      if (command[i + 1] === '>') {
+        pushWord();
+        const redirect = command[i + 2] === '>' ? '&>>' : '&>';
+        tokens.push({ type: 'op', value: redirect });
+        i += redirect.length;
+        continue;
+      }
+      pushWord();
+      tokens.push({ type: 'op', value: '&' });
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      pushWord();
+      if (command[i + 1] === '|') {
+        tokens.push({ type: 'op', value: '||' });
+        i += 2;
+      } else {
+        tokens.push({ type: 'op', value: '|' });
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === ';' || ch === '\n') {
+      pushWord();
+      tokens.push({ type: 'op', value: ';' });
+      i += 1;
+      continue;
+    }
+    if (ch === '(' || ch === ')' || ch === '{' || ch === '}') return null;
+    active = true;
+    word += ch;
+    i += 1;
+  }
+  pushWord();
+  return tokens;
+}
+
+function isReadOnlyWordWithSubstitutions(word: string, depth: number): boolean {
+  if (depth > 8) return false;
+  let i = 0;
+  while (i < word.length) {
+    if (word[i] === '$' && word[i + 1] === '(') {
+      const end = findCommandSubEnd(word, i);
+      if (end < 0) return false;
+      const inner = word.slice(i + 2, end - 1);
+      if (!isReadOnlyRwScript(inner, depth + 1)) return false;
+      i = end;
+      continue;
+    }
+    if (word[i] === '`') {
+      const end = findBacktickEnd(word, i);
+      if (end < 0) return false;
+      const inner = word.slice(i + 1, end - 1);
+      if (!isReadOnlyRwScript(inner, depth + 1)) return false;
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return true;
+}
+
+function isSafeOutputTarget(target: string): boolean {
+  const clean = target.replace(/^['"]|['"]$/g, '');
+  if (clean === '/dev/null' || clean === '/dev/stdout' || clean === '/dev/stderr') return true;
+  if (clean.startsWith('/dev/fd/') || clean.startsWith('/proc/self/fd/')) return true;
+  if (!clean.startsWith('/') || clean.includes('/../') || clean.endsWith('/..')) return false;
+  const normalized = path.posix.normalize(clean);
+  return normalized.startsWith('/tmp/') || normalized.startsWith('/var/tmp/');
+}
+
+function classifySimpleTokens(tokens: ShellToken[], depth: number): boolean {
+  for (const token of tokens) {
+    if (token.type === 'word' && !isReadOnlyWordWithSubstitutions(token.value, depth)) return false;
+  }
+
+  const commandTokens: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.type === 'word') {
+      commandTokens.push(token.value);
+      continue;
+    }
+    if (token.value === 'dup') continue;
+    if (token.value === '<') {
+      const target = tokens[i + 1];
+      if (!target || target.type !== 'word') return false;
+      i += 1;
+      continue;
+    }
+    if (token.value === '<<' || token.value === '<<<') return false;
+    if (token.value.endsWith('>')) {
+      const target = tokens[i + 1];
+      if (!target || target.type !== 'word' || !isSafeOutputTarget(target.value)) return false;
+      i += 1;
+      continue;
+    }
+    return false;
+  }
+  if (commandTokens.length === 0) return true;
+
+  while (commandTokens.length > 0) {
+    const head = commandTokens[0];
+    if (head === 'sudo') {
+      let index = 1;
+      let nonInteractive = false;
+      while (index < commandTokens.length && commandTokens[index].startsWith('-')) {
+        const flag = commandTokens[index];
+        if (flag === '-n' || flag === '--non-interactive') {
+          nonInteractive = true;
+          index += 1;
+          continue;
+        }
+        if (flag === '--') {
+          index += 1;
+          break;
+        }
+        return false;
+      }
+      if (!nonInteractive || index >= commandTokens.length) return false;
+      commandTokens.splice(0, index);
+      continue;
+    }
+    if (head === 'timeout') {
+      let index = 1;
+      while (index < commandTokens.length && commandTokens[index].startsWith('-')) {
+        const flag = commandTokens[index];
+        if (['-s', '--signal', '-k', '--kill-after'].includes(flag)) {
+          index += 2;
+          continue;
+        }
+        if (
+          flag.startsWith('--signal=') ||
+          flag.startsWith('--kill-after=') ||
+          flag === '--preserve-status' ||
+          flag === '--foreground' ||
+          flag === '-v' ||
+          flag === '--verbose'
+        ) {
+          index += 1;
+          continue;
+        }
+        return false;
+      }
+      if (index >= commandTokens.length) return false;
+      if (!/^\d+(?:\.\d+)?[smhd]?$/.test(commandTokens[index])) return false;
+      index += 1;
+      if (index >= commandTokens.length) return false;
+      commandTokens.splice(0, index);
+      continue;
+    }
+    if (head === 'env') {
+      let index = 1;
+      while (index < commandTokens.length) {
+        const flag = commandTokens[index];
+        if (['-i', '--ignore-environment', '-0', '--null'].includes(flag)) {
+          index += 1;
+          continue;
+        }
+        if (flag === '-u' || flag === '--unset') {
+          index += 2;
+          continue;
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(flag)) {
+          index += 1;
+          continue;
+        }
+        break;
+      }
+      if (index >= commandTokens.length) return true;
+      commandTokens.splice(0, index);
+      continue;
+    }
+    if (head === 'nice') {
+      let index = 1;
+      if (commandTokens[index] === '-n') index += 2;
+      else if (commandTokens[index]?.startsWith('--adjustment=') || /^-\d+$/.test(commandTokens[index] ?? '')) index += 1;
+      if (index >= commandTokens.length) return false;
+      commandTokens.splice(0, index);
+      continue;
+    }
+    if (head === 'bash' || head === 'sh') {
+      const cIndex = commandTokens.findIndex(
+        (token, index) => index > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(token),
+      );
+      if (cIndex < 0 || !commandTokens[cIndex + 1]) return false;
+      return isReadOnlyRwScript(commandTokens[cIndex + 1], depth + 1);
+    }
+    break;
+  }
+  if (commandTokens.length === 0) return false;
+  return validateReadOnlySegment(commandTokens, RW_READ_ONLY_HEADS) === null;
+}
+
+function classifyScriptTokens(input: ShellToken[], depth: number): boolean {
+  let start = 0;
+  let end = input.length;
+  while (start < end && input[start].type === 'op' && input[start].value === ';') start += 1;
+  while (end > start && input[end - 1].type === 'op' && input[end - 1].value === ';') end -= 1;
+  const tokens = input.slice(start, end);
+  if (tokens.length === 0) return true;
+
+  if (tokens[0].type === 'word' && tokens[0].value === 'for') {
+    const doIndex = tokens.findIndex((token) => token.type === 'word' && token.value === 'do');
+    const last = tokens[tokens.length - 1];
+    if (doIndex <= 1 || last.type !== 'word' || last.value !== 'done') return false;
+    for (const token of tokens.slice(1, doIndex)) {
+      if (token.type === 'op') {
+        if (token.value !== ';') return false;
+      } else if (!isReadOnlyWordWithSubstitutions(token.value, depth)) {
+        return false;
+      }
+    }
+    return classifyScriptTokens(tokens.slice(doIndex + 1, tokens.length - 1), depth);
+  }
+
+  let segment: ShellToken[] = [];
+  const flush = (): boolean => {
+    if (segment.length === 0) return true;
+    const ok = classifySimpleTokens(segment, depth);
+    segment = [];
+    return ok;
+  };
+  for (const token of tokens) {
+    if (token.type === 'op' && [';', '&&', '||', '|'].includes(token.value)) {
+      if (!flush()) return false;
+      continue;
+    }
+    if (token.type === 'op' && token.value === '&') return false;
+    segment.push(token);
+  }
+  return flush();
+}
+
+function isReadOnlyRwScript(command: string, depth = 0): boolean {
+  if (depth > 8) return false;
+  const tokens = lexShell(command);
+  if (!tokens) return false;
+  return classifyScriptTokens(tokens, depth);
 }
 
 export function evaluateReadWrite(command: string): PolicyDecision {
@@ -307,8 +812,7 @@ export function evaluateReadWrite(command: string): PolicyDecision {
     return { action: 'deny', risk: 'L2', reason: 'top 必须使用批处理模式（-b）' };
   }
 
-  const readOnly = evaluateReadOnly(trimmed);
-  if (readOnly.action === 'allow') {
+  if (isReadOnlyRwScript(trimmed)) {
     return { action: 'allow', risk: 'L0', reason: '只读命令' };
   }
   return { action: 'approve', risk: 'L2', reason: '写操作需要确认' };

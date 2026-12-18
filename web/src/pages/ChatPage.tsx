@@ -4,11 +4,17 @@ import { api, ApiError, streamChatRequest } from '../api';
 import { Modal } from '../components/Modal';
 import { MarkdownContent } from '../components/MarkdownContent';
 import { orderedSelectedIds, toggleTurnSelection } from '../selection';
-import type { IssueSummary, Machine, Mode, Provider, Turn } from '../types';
+import type { IssueSummary, Machine, Mode, PermissionMode, Provider, Turn } from '../types';
 
 type ToolStatus = 'waiting' | 'running' | 'ok' | 'error' | 'denied' | 'stopped';
 
-type ItemMeta = { runId?: string; sessionId?: string; historical?: boolean; interrupted?: boolean };
+type ItemMeta = {
+  runId?: string;
+  sessionId?: string;
+  historical?: boolean;
+  interrupted?: boolean;
+  permission?: PermissionMode;
+};
 
 type Item =
   | ({ kind: 'user'; id: string; content: string; mode: Mode } & ItemMeta)
@@ -155,12 +161,20 @@ function MessageRow({
   selection?: SelectionView;
 }) {
   if (item.kind === 'user') {
+    const modeLabel =
+      item.mode === 'ro'
+        ? '只读'
+        : item.permission === 'full'
+          ? '读写 · 完全权限'
+          : item.permission === 'manual'
+            ? '读写 · 手动模式'
+            : '读写';
     return (
       <div className="msg user">
         <div className="msg-meta">
           <span>你</span>
           <span className={`badge ${item.mode === 'rw' ? 'risk-L2' : 'risk-L0'}`}>
-            {item.mode === 'rw' ? '读写' : '只读'}
+            {modeLabel}
           </span>
           {item.historical ? <span className="badge soft">历史</span> : null}
         </div>
@@ -324,6 +338,7 @@ function turnToItems(turn: Turn): Item[] {
       id: `${turn.id}-user`,
       content: turn.userText,
       mode: turn.mode,
+      permission: turn.permission,
       runId: turn.id,
       sessionId: turn.sessionId,
       historical: true,
@@ -379,6 +394,7 @@ export default function ChatPage({
   const [machineId, setMachineId] = useState('');
   const [providerId, setProviderId] = useState('');
   const [mode, setMode] = useState<Mode>('ro');
+  const [permission, setPermission] = useState<PermissionMode>('manual');
   const [items, setItems] = useState<Item[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -409,6 +425,16 @@ export default function ChatPage({
   const provider = providers.find((item) => item.id === providerId);
   const accountName = mode === 'ro' ? machine?.roAccount : machine?.rwAccount;
   const hasStreamingOutput = items.some((item) => item.kind === 'assistant' && item.streaming);
+  const accessMode = mode === 'ro' ? 'ro' : permission === 'full' ? 'full' : 'manual';
+  const changeAccessMode = (value: string) => {
+    if (value === 'ro') {
+      setMode('ro');
+      setPermission('manual');
+      return;
+    }
+    setMode('rw');
+    setPermission(value === 'full' ? 'full' : 'manual');
+  };
 
   const selectableTurns = useMemo(() => {
     const map = new Map<string, { id: string; sessionId: string; hasUser: boolean; hasAssistant: boolean }>();
@@ -687,8 +713,8 @@ export default function ChatPage({
     }
     if (!input.trim()) return;
     setError('');
-    if (mode === 'ro') {
-      // 只读模式不需要二次确认，直接发送
+    if (mode === 'ro' || permission === 'full') {
+      // 只读模式和完全权限不需要发送前确认
       void doSend();
       return;
     }
@@ -707,7 +733,7 @@ export default function ChatPage({
     runIdRef.current = null;
     sessionIdRef.current = null;
     autoScrollRef.current = true;
-    setItems((prev) => [...prev, { kind: 'user', id: uid(), content: text, mode }]);
+    setItems((prev) => [...prev, { kind: 'user', id: uid(), content: text, mode, permission }]);
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -719,6 +745,7 @@ export default function ChatPage({
           machineId: machine.id,
           providerId: provider.id,
           mode,
+          permission,
           message: text,
           sessionId,
           contextTurnIds: contextTurns.map((turn) => turn.id),
@@ -910,17 +937,18 @@ export default function ChatPage({
             </select>
           </div>
 
-          <div className="segmented" title="本次任务使用的权限模式">
-            <button className={mode === 'ro' ? 'active' : ''} onClick={() => setMode('ro')} disabled={busy}>
-              只读
-            </button>
-            <button
-              className={mode === 'rw' ? 'active warning' : ''}
-              onClick={() => setMode('rw')}
+          <div className="field inline" title="本次任务使用的权限模式">
+            <span className="field-label">模式</span>
+            <select
+              className={`mode-select ${accessMode === 'full' ? 'full' : ''}`}
+              value={accessMode}
+              onChange={(event) => changeAccessMode(event.target.value)}
               disabled={busy}
             >
-              读写
-            </button>
+              <option value="ro">只读</option>
+              <option value="manual">手动模式</option>
+              <option value="full">完全权限</option>
+            </select>
           </div>
 
           <div className="field inline">
@@ -938,7 +966,8 @@ export default function ChatPage({
         <div className="chat-head-right">
           {machine ? (
             <span className={`account-chip ${mode === 'rw' ? 'warning' : ''}`}>
-              {mode === 'ro' ? '只读' : '读写'} · {accountName || '未配置账号'}
+              {mode === 'ro' ? '只读' : permission === 'full' ? '完全权限' : '手动模式'} ·{' '}
+              {accountName || '未配置账号'}
             </span>
           ) : null}
           {busy || hasStreamingOutput ? (
@@ -971,6 +1000,12 @@ export default function ChatPage({
           <button className="icon-btn" onClick={() => setSummaryNotice(null)}>
             ×
           </button>
+        </div>
+      ) : null}
+
+      {mode === 'rw' && permission === 'full' ? (
+        <div className="banner warn">
+          <span>完全权限已开启：所有操作都会直接执行，不再弹出确认。灾难性命令仍会被拒绝。</span>
         </div>
       ) : null}
 
@@ -1095,7 +1130,7 @@ export default function ChatPage({
           />
           <div className="composer-side">
             <div className={`mode-hint ${mode === 'rw' ? 'warning' : ''}`}>
-              {mode === 'ro' ? '只读模式' : '读写模式'}
+              {mode === 'ro' ? '只读模式' : permission === 'full' ? '完全权限' : '手动模式'}
             </div>
             <button className="btn primary" onClick={requestSend} disabled={busy || !input.trim() || !machine}>
               发送
@@ -1161,7 +1196,9 @@ export default function ChatPage({
             </div>
             <div>
               <span className="muted">模式</span>
-              <strong className={mode === 'rw' ? 'warn-text' : ''}>{mode === 'ro' ? '只读' : '读写'}</strong>
+              <strong className={mode === 'rw' ? 'warn-text' : ''}>
+                {mode === 'ro' ? '只读' : '读写 · 手动模式'}
+              </strong>
             </div>
             <div>
               <span className="muted">账号</span>
@@ -1175,7 +1212,7 @@ export default function ChatPage({
             </div>
           </div>
           {mode === 'rw' ? (
-            <p className="warn-box">读写模式可以修改服务器。每个写操作仍会单独弹确认，可以通过“拒绝”中止。</p>
+            <p className="warn-box">手动模式下写操作会单独弹确认，可以通过“拒绝”中止。</p>
           ) : (
             <p className="hint-box">只读模式使用只读账号登录，物理上无法修改服务器。</p>
           )}

@@ -81,10 +81,12 @@ function deny(reason: string): PolicyDecision {
 
 export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent> {
   const { machine, mode, provider, ssh } = input;
-  const tools = buildTools(mode);
+  const permission = input.permission ?? 'manual';
+  const tools = buildTools(mode, permission);
   const systemPrompt = buildSystemPrompt({
     machine,
     mode,
+    permission,
     account: input.account,
     provider,
     osPretty: machine.osPretty,
@@ -92,19 +94,33 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
 
   const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
   for (const item of input.history.slice(-40)) {
-    const modeLabel = item.mode === 'rw' ? '读写' : item.mode === 'ro' ? '只读' : '';
+    const modeLabel =
+      item.mode === 'rw'
+        ? item.permission === 'full'
+          ? '读写·完全权限'
+          : '读写·手动模式'
+        : item.mode === 'ro'
+          ? '只读'
+          : '';
     messages.push({
       role: item.role,
       content: modeLabel ? `【历史消息 · 当时模式：${modeLabel}】\n${item.content}` : item.content,
     });
   }
-  const currentMode = mode === 'rw' ? '读写（rw）' : '只读（ro）';
+  const currentMode =
+    mode === 'rw'
+      ? permission === 'full'
+        ? '读写（rw）· 完全权限'
+        : '读写（rw）· 手动模式'
+      : '只读（ro）';
   messages.push({
     role: 'system',
     content:
       `【本轮权限预检】当前模式：${currentMode}。请在做任何判断前先确认本结果，不要根据历史消息推断当前模式。` +
-      (mode === 'rw'
-        ? '你可以执行写操作，写操作会先请求用户审批。除非用户明确要求“只给命令、不要执行”，否则应直接使用工具执行；不要要求用户自己执行，也不要要求用户切换到读写模式。'
+      (mode === 'rw' && permission === 'full'
+        ? '所有操作都会直接执行，不会请求用户确认。除非用户明确要求“只给命令、不要执行”，否则应直接使用工具执行；不要要求用户确认，也不要要求用户切换到其他模式。灾难性操作和交互式命令仍会被后端拒绝。'
+        : mode === 'rw'
+          ? '读取类命令会自动执行；写操作和无法判断是否只读的操作会请求用户确认。除非用户明确要求“只给命令、不要执行”，否则应直接使用工具执行；不要要求用户自己执行，也不要要求用户切换到读写模式。'
         : '只允许诊断和读取；不要尝试写操作，也不要要求用户切换到其他模式。') +
       ' 历史消息中的模式标签只代表当时那一轮，不代表当前。',
   });
@@ -194,13 +210,14 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
           ? `write_file|${command}|${typeof args.content === 'string' ? args.content : ''}`
           : `${tool}|${displayCommand}`;
 
+      const autoApproved = permission === 'full' && decision.action === 'approve';
       yield {
         type: 'tool_call',
         id: callId,
         tool,
         command: displayCommand,
         risk: decision.risk,
-        action: decision.action,
+        action: autoApproved ? 'allow' : decision.action,
       };
 
       let approved: boolean | null = null;
@@ -225,7 +242,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         continue;
       }
 
-      if (decision.action === 'approve') {
+      if (decision.action === 'approve' && !autoApproved) {
         const approval: ApprovalRequest = {
           id: crypto.randomUUID(),
           tool,
@@ -318,7 +335,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         tool,
         command: displayCommand,
         risk: decision.risk,
-        approved,
+        approved: autoApproved ? true : approved,
         exitCode,
         durationMs,
         outputPreview: output.slice(0, 500),

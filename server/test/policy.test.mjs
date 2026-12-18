@@ -28,6 +28,18 @@ const cases = [
   ['rw', 'sudo systemctl restart nginx', 'approve'],
   ['rw', 'crontab -l', 'allow'],
   ['rw', 'apt-get install -y nginx', 'approve'],
+  ['rw', 'sudo -n kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods -n dify -o wide', 'allow'],
+  ['rw', "sudo -n kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods -n dify -o wide | grep -Ev 'Running|Completed'", 'allow'],
+  ['rw', 'df -h /var; echo ---; df -i /var', 'allow'],
+  ['rw', 'sudo -n cat /etc/hostname 2>&1', 'allow'],
+  ['rw', 'kubectl get pods -n dify 2>&1 | head', 'allow'],
+  ['rw', 'sudo -n true 2>&1 | head -3', 'allow'],
+  ['rw', 'echo hi > /tmp/x', 'allow'],
+  ['rw', 'echo hi > /etc/x', 'approve'],
+  ['rw', 'crictl pull langgenius/dify-ee-gateway:3.14.0', 'approve'],
+  ['rw', 'kubectl apply -f /tmp/x.yaml', 'approve'],
+  ['rw', "sudo -n sh -c 'rm -rf /tmp/x'", 'approve'],
+  ['rw', 'for h in a b; do echo $h; done', 'allow'],
   // --- read-write catastrophic / interactive ---
   ['rw', 'rm -rf /', 'deny'],
   ['rw', 'mkfs.ext4 /dev/sda1', 'deny'],
@@ -37,6 +49,7 @@ const cases = [
   ['rw', 'vim /etc/nginx/nginx.conf', 'deny'],
   ['rw', 'tail -f /var/log/syslog', 'deny'],
   ['rw', 'top', 'deny'],
+  ['ro', 'sudo -n kubectl get pods -n dify', 'deny'],
 ];
 
 let passed = 0;

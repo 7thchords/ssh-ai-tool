@@ -112,6 +112,8 @@ const server = http.createServer((request, response) => {
         ? 'rm -rf /tmp/mock-test'
         : userText.includes('重启 nginx')
           ? 'systemctl restart nginx'
+          : userText.includes('读命令测试')
+            ? 'sudo -n kubectl get pods -n dify -o wide'
           : userText.includes('nginx')
             ? 'systemctl status nginx --no-pager -l'
             : 'uptime';

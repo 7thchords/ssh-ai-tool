@@ -1,4 +1,4 @@
-import type { Credential, Machine, Mode, Provider } from '../types.js';
+import type { Credential, Machine, Mode, PermissionMode, Provider } from '../types.js';
 import type { Risk } from '../ssh/policy.js';
 
 export interface ApprovalRequest {
@@ -36,12 +36,13 @@ export interface AgentRunInput {
   runId: string;
   machine: Machine;
   mode: Mode;
+  permission?: PermissionMode;
   account: string;
   credential: Credential;
   secret: string;
   provider: Provider;
   apiKey: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string; mode?: Mode }>;
+  history: Array<{ role: 'user' | 'assistant'; content: string; mode?: Mode; permission?: PermissionMode }>;
   userText: string;
   ssh: import('../ssh/manager.js').SshManager;
   signal: AbortSignal;

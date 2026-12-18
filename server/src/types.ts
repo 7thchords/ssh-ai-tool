@@ -1,4 +1,5 @@
 export type Mode = 'ro' | 'rw';
+export type PermissionMode = 'manual' | 'full';
 export type AuthType = 'password' | 'key';
 export type OsFamily = 'ubuntu' | 'debian' | 'rhel' | 'centos' | 'unknown';
 
@@ -55,6 +56,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   mode: Mode;
+  permission?: PermissionMode;
   createdAt: string;
 }
 
@@ -63,6 +65,7 @@ export interface RunRecord {
   sessionId: string;
   machineId: string;
   mode: Mode;
+  permission?: PermissionMode;
   account?: string;
   status: 'running' | 'done' | 'error' | 'cancelled';
   startedAt: string;
@@ -103,6 +106,7 @@ export interface Turn {
   sessionId: string;
   machineId: string;
   mode: Mode;
+  permission?: PermissionMode;
   account?: string;
   startedAt: string;
   endedAt?: string;
