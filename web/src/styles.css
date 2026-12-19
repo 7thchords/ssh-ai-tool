@@ -102,7 +102,8 @@ body {
   gap: 3px;
 }
 
-.nav-item {
+.nav-item,
+.theme-toggle {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -112,9 +113,12 @@ body {
   color: var(--muted);
   border-radius: 8px;
   font-size: 13px;
-  cursor: pointer;
   text-align: left;
   transition: background 0.12s, color 0.12s;
+}
+
+.nav-item {
+  cursor: pointer;
 }
 
 .nav-item:hover {
@@ -157,23 +161,81 @@ body {
 }
 
 .theme-toggle {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 12px;
-  text-align: left;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  padding-block: 6px;
 }
 
-.theme-toggle:hover {
-  color: var(--text);
-  background: var(--panel-2);
-  border-color: var(--border);
+
+.theme-track {
+  position: relative;
+  margin-left: auto;
+  display: flex;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--border-soft);
+  color: var(--muted);
+}
+
+.theme-track::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: 26px;
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 16%);
+  pointer-events: none;
+}
+
+.theme-track button {
+  position: relative;
+  width: 26px;
+  height: 22px;
+  padding: 3px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.theme-track button:disabled {
+  cursor: default;
+}
+
+.theme-track button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-track svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:root[data-theme='dark'] .theme-track::before {
+  transform: translateX(100%);
+  background: #314368;
+}
+
+.theme-track button:last-child[aria-pressed='true'] svg {
+  color: #d1e3ff;
+  fill: currentColor;
+}
+
+.theme-track button:first-child[aria-pressed='true'] svg {
+  color: var(--warn);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .theme-track::before {
+    transition: transform 0.18s ease;
+  }
 }
 
 .dot {
@@ -1365,6 +1427,114 @@ tbody tr:hover {
   background: var(--panel-2);
 }
 
+.voice-mic {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.voice-mic:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-2);
+  border-color: var(--border);
+}
+
+.voice-mic.recording {
+  background: var(--danger);
+  color: #fff;
+  border-color: transparent;
+}
+
+.voice-mic.recording:hover:not(:disabled) {
+  background: var(--danger);
+  color: #fff;
+  opacity: 0.85;
+}
+
+.voice-mic:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voice-mic:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.voice-mic svg {
+  width: 18px;
+  height: 18px;
+}
+
+.voice-feedback {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.voice-feedback.error {
+  color: var(--danger);
+}
+
+.voice-feedback .link-btn {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.voice-status-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.voice-status-dot.recording {
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-status-dot.recording {
+    animation: voice-pulse 1.4s ease-in-out infinite alternate;
+  }
+  @keyframes voice-pulse {
+    from { opacity: 1; }
+    to { opacity: 0.35; }
+  }
+}
+
+.voice-settings-card {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+
+.voice-settings-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.voice-settings-card textarea {
+  width: 100%;
+  margin-top: 12px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+
 .send-arrow {
   width: 34px;
   height: 34px;
@@ -2032,14 +2202,6 @@ tbody tr:hover {
 
 :root[data-theme='light'] .dot {
   box-shadow: 0 0 6px rgba(5, 150, 105, 0.35);
-}
-
-:root[data-theme='light'] .theme-toggle {
-  background: #ffffff;
-}
-
-:root[data-theme='light'] .theme-toggle:hover {
-  background: #f4f6fa;
 }
 
 :root[data-theme='light'] .btn {

@@ -15,6 +15,7 @@ import { registerProviderRoutes } from './routes/providers.js';
 import { registerChatRoutes } from './routes/chat.js';
 import { registerRecordRoutes } from './routes/records.js';
 import { registerIssueRoutes } from './routes/issues.js';
+import { registerVoiceRoutes } from './routes/voice.js';
 
 export interface StartedServer {
   port: number;
@@ -66,6 +67,7 @@ export async function startServer(options: { port?: number } = {}): Promise<Star
   await registerChatRoutes(app, ctx);
   await registerRecordRoutes(app, ctx);
   await registerIssueRoutes(app, ctx);
+  await registerVoiceRoutes(app, ctx);
 
   app.get('/api/health', async () => ({
     ok: true,

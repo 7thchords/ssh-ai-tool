@@ -5,8 +5,9 @@ import IssuesPage from './pages/IssuesPage';
 import MachinesPage from './pages/MachinesPage';
 import RecordsPage from './pages/RecordsPage';
 import SettingsPage from './pages/SettingsPage';
+import VoiceSettingsPage from './pages/VoiceSettingsPage';
 
-type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'issues' | 'records';
+type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'voice' | 'issues' | 'records';
 type Theme = 'dark' | 'light';
 
 const NAV: Array<{ id: View; label: string; icon: string }> = [
@@ -16,6 +17,7 @@ const NAV: Array<{ id: View; label: string; icon: string }> = [
   { id: 'settings', label: '模型设置', icon: '⚙' },
   { id: 'issues', label: '问题汇总', icon: '▦' },
   { id: 'records', label: '对话记录', icon: '☰' },
+  { id: 'voice', label: '语音设置', icon: '♬' },
 ];
 
 export default function App() {
@@ -83,14 +85,43 @@ export default function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <button
-            type="button"
-            className="theme-toggle"
-            onClick={() => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))}
-            title="切换界面主题"
-          >
-            {theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'}
-          </button>
+          <div className="theme-toggle">
+            <svg className="nav-icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 3a9 9 0 1 0 0 18c1.6 0 2.3-1.5 1.5-2.8A2.1 2.1 0 0 1 15.3 15H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9Z"
+                fill="none" stroke="currentColor" strokeWidth="1.7" />
+              <circle cx="7" cy="12" r="1.25" />
+              <circle cx="10" cy="8" r="1.25" />
+              <circle cx="15" cy="8.5" r="1.25" />
+            </svg>
+            主题
+            <span className="theme-track" role="group" aria-label="主题">
+              <button
+                type="button"
+                aria-label="亮色主题"
+                title="亮色主题"
+                aria-pressed={theme === 'light'}
+                disabled={theme === 'light'}
+                onClick={() => setTheme('light')}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                aria-label="暗色主题"
+                title="暗色主题"
+                aria-pressed={theme === 'dark'}
+                disabled={theme === 'dark'}
+                onClick={() => setTheme('dark')}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z" />
+                </svg>
+              </button>
+            </span>
+          </div>
 
           <div className="sidebar-foot">
             <div className="dot" />
@@ -106,6 +137,7 @@ export default function App() {
         {view === 'machines' && <MachinesPage />}
         {view === 'credentials' && <CredentialsPage />}
         {view === 'settings' && <SettingsPage />}
+        {view === 'voice' && <VoiceSettingsPage />}
         {view === 'issues' && <IssuesPage focusId={issueFocusId} onOpenRecord={openRecord} />}
         {view === 'records' && (
           <RecordsPage

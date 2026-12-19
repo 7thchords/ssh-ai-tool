@@ -28,6 +28,7 @@
     "react-dom": "^18.3.1",
     "react-markdown": "^9.1.0",
     "remark-breaks": "^4.0.0",
+    "sherpa-onnx-node": "2.0.4",
     "ssh2": "^1.16.0",
     "undici": "^6.29.2"
   },

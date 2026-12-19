@@ -21,6 +21,13 @@
 
 更多截图：[空对话](docs/screenshots/01-chat.png) · [写操作审批](docs/screenshots/03-approval.png) · [审批后](docs/screenshots/04-approved.png) · [机器管理](docs/screenshots/05-machines.png) · [模型设置](docs/screenshots/06-settings.png)
 
+## 语音输入
+
+- 在对话输入框右下角点击麦克风开始录音，再次点击结束。默认使用 Sherpa-ONNX 的 X-ASR 中英双语 INT8 模型实时转文字。识别结果可以编辑，手动发送才会执行运维任务。
+- 在侧边栏「语音设置」可测试本地识别、更换兼容的流式 Transducer ONNX 模型目录，或切换到 OpenAI 兼容的音频转写 API（结束录音后上传音频）。
+- 默认模型位于项目的 .tools/speech-models 下，安装后本地识别不需要网络或 API Key。未安装时可在语音设置中下载；语音配置保存到数据目录中的 voice.json，云端密钥仍保存在加密凭据文件中。
+- 语音录音不写入对话历史；每次录音最长约 2 分钟，识别结果随用户草稿处理。
+
 ## 快速开始
 
 要求 Node.js 20+ 和 pnpm。

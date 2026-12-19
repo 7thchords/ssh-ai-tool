@@ -81,6 +81,24 @@ function createWindow(port) {
     },
   });
 
+  const trustedOrigin = 'http://127.0.0.1:' + port;
+  const windowContents = mainWindow.webContents;
+  const isTrusted = (contents, requestingUrl) => {
+    if (contents !== windowContents) return false;
+    try { return new URL(requestingUrl || contents.getURL()).origin === trustedOrigin; }
+    catch { return false; }
+  };
+  windowContents.session.setPermissionCheckHandler((contents, permission, origin, details) => {
+    if (!isTrusted(contents, origin)) return false;
+    if (permission === 'media') return details?.mediaType === 'audio';
+    return permission === 'clipboard-sanitized-write';
+  });
+  windowContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const trusted = isTrusted(contents, details?.requestingUrl);
+    const audioOnly = permission === 'media' && details?.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio';
+    callback(Boolean(trusted && (audioOnly || permission === 'clipboard-sanitized-write')));
+  });
+
   mainWindow.loadURL(`http://127.0.0.1:${port}`);
   startupLog(`window created for http://127.0.0.1:${port}`);
 

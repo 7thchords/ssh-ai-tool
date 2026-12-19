@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { api, ApiError, streamChatRequest } from '../api';
 import { Modal } from '../components/Modal';
 import { MarkdownContent } from '../components/MarkdownContent';
+import { appendDictation, useVoiceInput } from '../voice/useVoiceInput';
+import { VoiceButton, VoiceFeedback } from '../voice/VoiceControl';
 import { orderedSelectedIds, toggleTurnSelection } from '../selection';
 import type { IssueSummary, Machine, Mode, PermissionMode, Provider, Turn } from '../types';
 
@@ -397,6 +399,7 @@ export default function ChatPage({
   const [permission, setPermission] = useState<PermissionMode>('manual');
   const [items, setItems] = useState<Item[]>([]);
   const [input, setInput] = useState('');
+  const voice = useVoiceInput();
   const [busy, setBusy] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [runId, setRunId] = useState<string | undefined>();
@@ -411,6 +414,10 @@ export default function ChatPage({
   const [shake, setShake] = useState(false);
   const [alreadyIssues, setAlreadyIssues] = useState<IssueSummary[]>([]);
   const [summaryNotice, setSummaryNotice] = useState<IssueSummary | null>(null);
+
+  useEffect(() => {
+    if (!active) voice.cancel();
+  }, [active]);
 
   const assistantIdRef = useRef<string | null>(null);
   const runIdRef = useRef<string | null>(null);
@@ -501,6 +508,7 @@ export default function ChatPage({
   }, [items, busy]);
 
   const resetConversation = () => {
+    voice.cancel();
     const activeRun = runIdRef.current;
     activeStreamRef.current = null;
     abortRef.current?.abort();
@@ -697,6 +705,7 @@ export default function ChatPage({
   };
 
   const requestSend = () => {
+    if (voice.active || busy) return;
     if (!machine) {
       setError('请先选择一台机器');
       return;
@@ -716,7 +725,7 @@ export default function ChatPage({
   };
 
   const doSend = async () => {
-    if (!machine || !provider) return;
+    if (!machine || !provider || voice.active || busy) return;
     const text = input.trim();
     if (!text) return;
     setConfirmOpen(false);
@@ -1098,7 +1107,7 @@ export default function ChatPage({
       <div className="composer">
         <div className="composer-box">
           <textarea
-            value={input}
+            value={voice.active ? appendDictation(input, voice.partial) : input}
             placeholder={busy ? '任务执行中…' : '描述你要查或要改的事情，Enter 发送，Shift+Enter 换行'}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
@@ -1108,8 +1117,9 @@ export default function ChatPage({
               }
             }}
             rows={3}
-            disabled={busy}
+            disabled={busy || voice.active}
           />
+          <VoiceFeedback voice={voice} />
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
               {mode === 'rw' ? (
@@ -1142,10 +1152,15 @@ export default function ChatPage({
                   ))}
                 </select>
               </div>
+              <VoiceButton
+                voice={voice}
+                disabled={busy || confirmOpen}
+                onComplete={(text) => setInput((draft) => appendDictation(draft, text))}
+              />
               <button
                 className="send-arrow"
                 onClick={requestSend}
-                disabled={busy || !input.trim() || !machine}
+                disabled={busy || voice.active || !input.trim() || !machine}
                 title="发送"
                 aria-label="发送"
               >
