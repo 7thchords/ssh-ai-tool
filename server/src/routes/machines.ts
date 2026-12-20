@@ -32,8 +32,14 @@ function asMachine(body: any, existing?: Machine): Machine {
   const port = body.port === undefined ? base.port : Number(body.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须是 1-65535 的整数');
 
+  if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((tag: unknown) => typeof tag !== 'string'))) {
+    throw new Error('机器标签必须是文本列表');
+  }
+  const tags: string[] = body.tags ?? base.tags ?? [];
+
   return {
     ...base,
+    tags: [...new Set(tags.map((tag) => tag.trim()).filter(Boolean))],
     name,
     host,
     port,
@@ -123,7 +129,10 @@ export async function registerMachineRoutes(app: FastifyInstance, ctx: AppContex
         account.secret,
         'cat /etc/os-release 2>/dev/null; echo "---AI-SPLIT---"; uname -srm',
         20_000,
+        undefined,
+        'dedicated',
       );
+      if (result.timedOut) throw new Error('机器连接测试超时，请重试');
       if (result.code !== 0 && !result.stdout.trim()) {
         throw new Error(result.stderr.trim() || `命令退出码 ${result.code}`);
       }

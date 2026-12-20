@@ -6,12 +6,13 @@ interface ModalProps {
   footer?: ReactNode;
   onClose: () => void;
   wide?: boolean;
+  compact?: boolean;
 }
 
-export function Modal({ title, children, footer, onClose, wide }: ModalProps) {
+export function Modal({ title, children, footer, onClose, wide, compact }: ModalProps) {
   return (
     <div className="modal-overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className={`modal ${wide ? 'modal-wide' : ''}`}>
+      <div className={`modal ${wide ? 'modal-wide' : ''}${compact ? ' modal-compact' : ''}`}>
         <div className="modal-head">
           <h3>{title}</h3>
           <button className="icon-btn" onClick={onClose} aria-label="关闭">

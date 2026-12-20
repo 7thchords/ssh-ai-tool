@@ -23,6 +23,7 @@ export interface Machine {
   osPretty?: string;
   hostFingerprint?: string;
   notes?: string;
+  tags?: string[];
   lastConnectedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -54,10 +55,20 @@ export interface ChatMessageRecord {
   createdAt: string;
 }
 
+export interface TargetInfo {
+  machineId: string;
+  name: string;
+  host: string;
+  port: number;
+  account: string;
+}
+
 export interface SessionRecord {
   id: string;
-  machineId: string;
+  machineId?: string;
+  machineIds?: string[];
   providerId: string;
+  machineName?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
@@ -67,6 +78,7 @@ export type TurnEvent =
   | { type: 'user'; content: string; at: string }
   | {
       type: 'tool';
+      target?: TargetInfo;
       id: string;
       tool: string;
       command: string;
@@ -82,13 +94,15 @@ export type TurnEvent =
 export interface Turn {
   id: string;
   sessionId: string;
-  machineId: string;
+  machineId?: string;
+  targets?: TargetInfo[];
   mode: Mode;
   permission?: PermissionMode;
   account?: string;
   startedAt: string;
   endedAt?: string;
   status: 'running' | 'done' | 'error' | 'cancelled';
+  error?: string;
   userText: string;
   events: TurnEvent[];
 }

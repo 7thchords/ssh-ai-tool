@@ -50,7 +50,8 @@ export async function registerIssueRoutes(app: FastifyInstance, ctx: AppContext)
     if (turns.length !== runIds.length) return reply.code(400).send({ code: 'MISSING', error: '部分对话不存在' });
 
     const machineIds = new Set(turns.map((turn) => turn.machineId));
-    if (machineIds.size > 1) return reply.code(400).send({ code: 'MIXED_MACHINES', error: '不能选择不同机器的对话' });
+    const singleMachine = turns[0]?.machineId;
+    if (!singleMachine || machineIds.size > 1) return reply.code(400).send({ code: 'MIXED_MACHINES', error: '不能选择不同机器的对话' });
 
     const sessionIds = new Set(turns.map((turn) => turn.sessionId));
     if (sessionIds.size > 1) return reply.code(400).send({ code: 'MIXED_SESSIONS', error: '只能选择同一个会话内的连续对话' });
@@ -112,7 +113,7 @@ export async function registerIssueRoutes(app: FastifyInstance, ctx: AppContext)
     const dates = orderedTurns.flatMap((turn) => turnDates(turn)).sort();
     const issue: IssueSummary = {
       id: crypto.randomUUID(),
-      machineId: orderedTurns[0].machineId,
+      machineId: singleMachine,
       sessionId,
       date: dates[0] ?? localDateKey(orderedTurns[0].startedAt),
       summary,

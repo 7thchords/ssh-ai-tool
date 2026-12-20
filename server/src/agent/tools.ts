@@ -50,7 +50,7 @@ const WRITE_FILE: LlmToolDefinition = {
   },
 };
 
-export function buildTools(mode: Mode, permission: PermissionMode = 'manual'): LlmToolDefinition[] {
+export function buildTools(mode: Mode, permission: PermissionMode, machineIds: string[]): LlmToolDefinition[] {
   const sshRun: LlmToolDefinition = {
     ...SSH_RUN,
     function: {
@@ -74,7 +74,22 @@ export function buildTools(mode: Mode, permission: PermissionMode = 'manual'): L
           },
         }
       : WRITE_FILE;
-  return mode === 'rw' ? [sshRun, READ_FILE, writeFile] : [sshRun, READ_FILE];
+  const tools = mode === 'rw' ? [sshRun, READ_FILE, writeFile] : [sshRun, READ_FILE];
+  return tools.map((tool) => {
+    const parameters = tool.function.parameters;
+    const machineId = { type: 'string', enum: machineIds, description: '从当前对话的机器清单复制准确的 machineId' };
+    return {
+      ...tool,
+      function: {
+        ...tool.function,
+        parameters: {
+          ...parameters,
+          properties: { machineId, ...(parameters.properties as object) },
+          required: [...(parameters.required as string[]), 'machineId'],
+        },
+      },
+    };
+  });
 }
 
 export const TOOL_NAMES = new Set(['ssh_run', 'read_file', 'write_file']);

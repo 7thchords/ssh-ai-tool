@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { AppContext } from '../context.js';
 import { DEFAULT_MODEL_DIR, localModelReady, readVoiceSettings, resolveModelDir, saveVoiceSettings, validateVoiceSettings } from '../voice/config.js';
 import { downloadDefaultModel, removeDefaultModel } from '../voice/model-manager.js';
-import { MAX_SECONDS, SAMPLE_RATE, voiceEngines, type VoiceSession } from '../voice/engines.js';
+import { MAX_SECONDS, SAMPLE_RATE, createVoiceEngines, type VoiceSession } from '../voice/engines.js';
 
 const SECRET = 'voice:apiKey';
 const MAX_BYTES = SAMPLE_RATE * 2 * MAX_SECONDS;
@@ -22,8 +22,21 @@ function errorResponse(reply: FastifyReply, error: unknown, status = 400) {
 
 export async function registerVoiceRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
   const recordings = new Map<string, Recording>();
+  const voiceEngines = createVoiceEngines();
+  const sherpa = voiceEngines['sherpa-onnx'];
   let opening = 0;
   let modelOperation = false;
+
+  function warmLocal() {
+    if (modelOperation) return;
+    try {
+      void sherpa.prewarm(readVoiceSettings(ctx.store.dir)).catch((error) => {
+        app.log.warn({ err: error }, '本地语音模型预热失败，录音时会重试');
+      });
+    } catch (error) {
+      app.log.warn({ err: error }, '无法预热语音模型');
+    }
+  }
 
   function close(id: string) {
     const entry = recordings.get(id);
@@ -59,27 +72,35 @@ export async function registerVoiceRoutes(app: FastifyInstance, ctx: AppContext)
       if (apiKey) ctx.secrets.set(SECRET, apiKey.trim());
       else if (body?.clearApiKey === true) ctx.secrets.delete(SECRET);
       saveVoiceSettings(ctx.store.dir, settings);
+      warmLocal();
       return settingsView();
     } catch (error) { return errorResponse(reply, error); }
   });
 
   app.post('/api/voice/models/default/download', async (_request, reply) => {
-    if (modelOperation) return errorResponse(reply, new Error('模型操作正在进行'), 409);
+    if (modelOperation || recordings.size || opening) return errorResponse(reply, new Error('请先结束语音识别及模型操作'), 409);
     modelOperation = true;
     try {
+      await sherpa.clear();
       await downloadDefaultModel();
       return settingsView();
     } catch (error) { return errorResponse(reply, error); }
-    finally { modelOperation = false; }
+    finally { modelOperation = false; warmLocal(); }
   });
 
   app.delete('/api/voice/models/default', async (_request, reply) => {
     if (modelOperation || recordings.size || opening) return errorResponse(reply, new Error('请先结束语音识别及模型操作'), 409);
-    try { removeDefaultModel(); return settingsView(); }
-    catch (error) { return errorResponse(reply, error); }
+    modelOperation = true;
+    try {
+      await sherpa.clear();
+      removeDefaultModel();
+      return settingsView();
+    } catch (error) { return errorResponse(reply, error); }
+    finally { modelOperation = false; warmLocal(); }
   });
 
   app.post('/api/voice/sessions', async (_request, reply) => {
+    if (modelOperation) return errorResponse(reply, new Error('模型操作正在进行，请稍后录音'), 409);
     if (recordings.size + opening >= 2) return errorResponse(reply, new Error('已有语音识别任务，请先结束录音'), 409);
     opening++;
     try {
@@ -133,5 +154,10 @@ export async function registerVoiceRoutes(app: FastifyInstance, ctx: AppContext)
     return { ok: true };
   });
 
-  app.addHook('onClose', async () => { for (const id of recordings.keys()) close(id); });
+  app.addHook('onReady', async () => { warmLocal(); });
+  app.addHook('onClose', async () => {
+    const disposing = sherpa.dispose();
+    for (const id of recordings.keys()) close(id);
+    await disposing;
+  });
 }

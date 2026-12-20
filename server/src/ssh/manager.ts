@@ -12,219 +12,265 @@ export interface ExecResult {
   durationMs: number;
 }
 
-export interface HostProfile {
-  host: string;
-  port: number;
-  username: string;
-  password?: string;
-  privateKey?: string;
-}
-
 interface PoolEntry {
+  key: string;
   client: Client;
-  timer: NodeJS.Timeout;
+  idleTimer?: NodeJS.Timeout;
+  busy: boolean;
   fingerprint: string;
+  endpoint: string;
 }
 
 const IDLE_MS = 45_000;
-const DEFAULT_TIMEOUT = 60_000;
+const configuredTimeout = Number(process.env.SSH_AI_COMMAND_TIMEOUT_MS);
+export const SSH_OPERATION_TIMEOUT_MS =
+  Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 5 * 60_000;
 const MAX_OUTPUT = 64_000;
+
+class SshTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`单次 SSH 操作超时（${timeoutMs / 1000} 秒），已关闭连接。远端后台任务状态需核实。`);
+  }
+}
 
 function fingerprintOf(key: Buffer): string {
   return `SHA256:${crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`;
 }
 
 export class SshManager {
-  private pool = new Map<string, PoolEntry>();
+  private pool = new Set<PoolEntry>();
 
-  constructor(private hooks: { onFingerprint?: (machineId: string, fingerprint: string) => void } = {}) {}
+  constructor(private hooks: {
+    onFingerprint?: (machineId: string, fingerprint: string) => void;
+    idleMs?: number;
+  } = {}) {}
 
   private poolKey(machineId: string, mode: Mode): string {
     return `${machineId}:${mode}`;
   }
 
-  async connect(machine: Machine, mode: Mode, credential: Credential, secret: string): Promise<Client> {
-    const key = this.poolKey(machine.id, mode);
-    const existing = this.pool.get(key);
-    if (existing) {
-      existing.timer.refresh();
-      return existing.client;
+  private closeEntry(entry: PoolEntry, abort = false): void {
+    clearTimeout(entry.idleTimer);
+    this.pool.delete(entry);
+    try {
+      if (abort) entry.client.destroy();
+      else entry.client.end();
+    } catch {
+      /* connection already closed */
     }
-
-    const client = new Client();
-    const profile: HostProfile =
-      credential.authType === 'password'
-        ? { host: machine.host, port: machine.port, username: credential.username, password: secret }
-        : { host: machine.host, port: machine.port, username: credential.username, privateKey: secret };
-
-    let fingerprint = '';
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        client.end();
-        reject(new Error('SSH 连接超时（15 秒）'));
-      }, 15_000);
-      client.once('ready', () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      client.once('error', (err: Error) => {
-        clearTimeout(timer);
-        if (machine.hostFingerprint && /verification failed|Host denied/i.test(err.message)) {
-          reject(new Error(`主机指纹不匹配：期望 ${machine.hostFingerprint}，实际 ${fingerprint || '未知'}。如确认无误请清空该机器指纹后重试。`));
-        } else {
-          reject(err);
-        }
-      });
-      client.connect({
-        host: profile.host,
-        port: profile.port,
-        username: profile.username,
-        password: profile.password,
-        privateKey: profile.privateKey,
-        readyTimeout: 15_000,
-        keepaliveInterval: 15_000,
-        hostVerifier: (key: Buffer) => {
-          fingerprint = fingerprintOf(key);
-          if (machine.hostFingerprint && machine.hostFingerprint !== fingerprint) return false;
-          this.hooks.onFingerprint?.(machine.id, fingerprint);
-          return true;
-        },
-      });
-    });
-
-    client.on('close', () => {
-      const entry = this.pool.get(key);
-      if (entry?.client === client) {
-        clearTimeout(entry.timer);
-        this.pool.delete(key);
-      }
-    });
-
-    const timer = setTimeout(() => this.close(machine.id, mode), IDLE_MS);
-    timer.unref?.();
-    this.pool.set(key, { client, timer, fingerprint });
-    return client;
   }
 
-  async exec(client: Client, command: string, timeoutMs = DEFAULT_TIMEOUT): Promise<ExecResult> {
+  // Each operation leases an idle connection or creates a separate one.
+  // A timeout or cancellation can therefore close its own connection safely.
+  private async withClient<T>(
+    machine: Machine, mode: Mode, credential: Credential, secret: string,
+    timeoutMs: number, userSignal: AbortSignal | undefined,
+    operation: (client: Client, signal: AbortSignal) => Promise<T>,
+    connection: 'pooled' | 'dedicated' = 'pooled',
+  ): Promise<T> {
+    userSignal?.throwIfAborted();
+    const key = this.poolKey(machine.id, mode);
+    const endpoint = JSON.stringify([machine.host, machine.port, credential.id, credential.username,
+      credential.authType, credential.updatedAt, crypto.createHash('sha256').update(secret).digest('hex')]);
+
+    let entry = connection === 'dedicated' ? undefined : [...this.pool].find((candidate) =>
+      candidate.key === key && !candidate.busy && candidate.endpoint === endpoint &&
+      (!machine.hostFingerprint || candidate.fingerprint === machine.hostFingerprint),
+    );
+    const needsConnect = !entry;
+    if (!entry) {
+      const client = new Client();
+      entry = { key, client, busy: true, fingerprint: '', endpoint };
+      this.pool.add(entry);
+      const created = entry;
+      client.on('error', () => { /* active operations receive errors through their listener */ });
+      client.once('close', () => {
+        clearTimeout(created.idleTimer);
+        this.pool.delete(created);
+      });
+    }
+    const lease = entry;
+    const client = lease.client;
+    lease.busy = true;
+    clearTimeout(lease.idleTimer);
+
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(new SshTimeoutError(timeoutMs)), timeoutMs);
+    const signal = userSignal ? AbortSignal.any([userSignal, timeout.signal]) : timeout.signal;
+    let rejectOperation: (error: unknown) => void = () => undefined;
+    const interrupted = new Promise<never>((_, reject) => { rejectOperation = reject; });
+    const onAbort = () => rejectOperation(signal.reason);
+    const onClose = () => rejectOperation(new Error('SSH 连接已断开'));
+    const onError = (error: Error) => {
+      if (machine.hostFingerprint && /verification failed|Host denied/i.test(error.message)) {
+        rejectOperation(new Error(`主机指纹不匹配：期望 ${machine.hostFingerprint}，实际 ${lease.fingerprint || '未知'}。`));
+      } else {
+        rejectOperation(error);
+      }
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    client.once('close', onClose);
+    client.on('error', onError);
+    try {
+      const work = (async () => {
+        signal.throwIfAborted();
+        if (needsConnect) {
+          await new Promise<void>((resolve) => {
+            client.once('ready', resolve);
+            client.connect({
+              host: machine.host,
+              port: machine.port,
+              username: credential.username,
+              ...(credential.authType === 'password' ? { password: secret } : { privateKey: secret }),
+              readyTimeout: 15_000,
+              keepaliveInterval: 15_000,
+              hostVerifier: (hostKey: Buffer) => {
+                lease.fingerprint = fingerprintOf(hostKey);
+                if (machine.hostFingerprint && machine.hostFingerprint !== lease.fingerprint) return false;
+                this.hooks.onFingerprint?.(machine.id, lease.fingerprint);
+                return true;
+              },
+            });
+          });
+        }
+        signal.throwIfAborted();
+        return operation(client, signal);
+      })();
+      const result = await Promise.race([work, interrupted]);
+      signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      this.closeEntry(lease, true);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      client.removeListener('close', onClose);
+      client.removeListener('error', onError);
+      if (this.pool.has(lease)) {
+        if (connection === 'dedicated') {
+          this.closeEntry(lease);
+        } else {
+          lease.busy = false;
+          lease.idleTimer = setTimeout(() => this.closeEntry(lease), this.hooks.idleMs ?? IDLE_MS);
+          lease.idleTimer.unref?.();
+        }
+      }
+    }
+  }
+
+  async run(
+    machine: Machine, mode: Mode, credential: Credential, secret: string, command: string,
+    timeoutMs = SSH_OPERATION_TIMEOUT_MS, userSignal?: AbortSignal,
+    connection: 'pooled' | 'dedicated' = 'pooled',
+  ): Promise<ExecResult> {
     const start = Date.now();
     let stdout = '';
     let stderr = '';
     let truncated = false;
     let timedOut = false;
+    let code: number | null = null;
+    try {
+      code = await this.withClient(machine, mode, credential, secret, timeoutMs, userSignal, (client, signal) =>
+        new Promise<number | null>((resolve, reject) => {
+          client.exec(command, (error, stream) => {
+            if (error) return reject(error);
+            const stop = () => {
+              try { stream.signal('TERM'); } catch { /* unsupported by server */ }
+              try { stream.close(); } catch { /* already closed */ }
+            };
+            if (signal.aborted) {
+              stop();
+              return reject(signal.reason);
+            }
+            signal.addEventListener('abort', stop, { once: true });
+            stream.on('data', (data: Buffer) => {
+              if (stdout.length < MAX_OUTPUT) stdout += data.toString('utf8');
+              else truncated = true;
+            });
+            stream.stderr?.on('data', (data: Buffer) => {
+              if (stderr.length < MAX_OUTPUT) stderr += data.toString('utf8');
+              else truncated = true;
+            });
+            stream.once('close', (exitCode: number | null) => {
+              signal.removeEventListener('abort', stop);
+              resolve(exitCode);
+            });
+            stream.once('error', (streamError: Error) => {
+              signal.removeEventListener('abort', stop);
+              reject(streamError);
+            });
+          });
+        }),
+        connection,
+      );
+    } catch (error) {
+      if (!(error instanceof SshTimeoutError)) throw error;
+      timedOut = true;
+      stderr += (stderr ? '\n' : '') + error.message;
+    }
+    return { stdout, stderr, code, truncated, timedOut, durationMs: Date.now() - start };
+  }
 
-    return new Promise<ExecResult>((resolve) => {
-      let settled = false;
-      const finish = (code: number | null) => {
-        if (settled) return;
-        settled = true;
-        resolve({ stdout, stderr, code, truncated, timedOut, durationMs: Date.now() - start });
-      };
-
-      client.exec(command, (err, stream) => {
-        if (err) {
-          stderr = err.message;
-          finish(-1);
-          return;
-        }
-        const timer = setTimeout(() => {
-          timedOut = true;
-          try {
-            stream.close();
-          } catch {
-            /* noop */
-          }
-          setTimeout(() => finish(null), 500);
-        }, timeoutMs);
-
-        stream.on('data', (data: Buffer) => {
-          if (stdout.length < MAX_OUTPUT) stdout += data.toString('utf8');
-          else truncated = true;
+  async readFile(
+    machine: Machine, mode: Mode, credential: Credential, secret: string, remotePath: string,
+    maxBytes = 20_000, userSignal?: AbortSignal, timeoutMs = SSH_OPERATION_TIMEOUT_MS,
+  ): Promise<string> {
+    return this.withClient(machine, mode, credential, secret, timeoutMs, userSignal, async (client, signal) => {
+      const sftp = await this.sftp(client, signal);
+      try {
+        signal.throwIfAborted();
+        return await new Promise<string>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const stream = sftp.createReadStream(remotePath, { end: maxBytes - 1 });
+          stream.on('data', (data: Buffer) => chunks.push(data));
+          stream.once('error', reject);
+          stream.once('end', () => resolve(Buffer.concat(chunks).subarray(0, maxBytes).toString('utf8')));
         });
-        stream.stderr?.on('data', (data: Buffer) => {
-          if (stderr.length < MAX_OUTPUT) stderr += data.toString('utf8');
-          else truncated = true;
-        });
-        stream.on('close', (code: number | null) => {
-          clearTimeout(timer);
-          finish(code);
-        });
-        stream.on('error', (streamErr: Error) => {
-          clearTimeout(timer);
-          stderr += `\n${streamErr.message}`;
-          finish(-1);
-        });
-      });
+      } finally {
+        sftp.end();
+      }
     });
   }
 
-  async run(machine: Machine, mode: Mode, credential: Credential, secret: string, command: string, timeoutMs = DEFAULT_TIMEOUT): Promise<ExecResult> {
-    const client = await this.connect(machine, mode, credential, secret);
-    return this.exec(client, command, timeoutMs);
-  }
-
-  async readFile(machine: Machine, mode: Mode, credential: Credential, secret: string, remotePath: string, maxBytes = 20_000): Promise<string> {
-    const client = await this.connect(machine, mode, credential, secret);
-    const sftp = await this.sftp(client);
-    try {
-      return await new Promise<string>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-        let total = 0;
-        const stream = sftp.createReadStream(remotePath);
-        stream.on('data', (data: Buffer) => {
-          if (total < maxBytes) {
-            chunks.push(data);
-            total += data.length;
-          }
+  async writeFile(
+    machine: Machine, mode: Mode, credential: Credential, secret: string, remotePath: string,
+    content: string, userSignal?: AbortSignal, timeoutMs = SSH_OPERATION_TIMEOUT_MS,
+  ): Promise<void> {
+    return this.withClient(machine, mode, credential, secret, timeoutMs, userSignal, async (client, signal) => {
+      const sftp = await this.sftp(client, signal);
+      try {
+        signal.throwIfAborted();
+        await new Promise<void>((resolve, reject) => {
+          sftp.writeFile(remotePath, content, (error) => error ? reject(error) : resolve());
         });
-        stream.on('error', reject);
-        stream.on('end', () => resolve(Buffer.concat(chunks).subarray(0, maxBytes).toString('utf8')));
-      });
-    } finally {
-      sftp.end();
-    }
+      } finally {
+        sftp.end();
+      }
+    });
   }
 
-  async writeFile(machine: Machine, mode: Mode, credential: Credential, secret: string, remotePath: string, content: string): Promise<void> {
-    const client = await this.connect(machine, mode, credential, secret);
-    const sftp = await this.sftp(client);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        sftp.writeFile(remotePath, content, (err) => (err ? reject(err) : resolve()));
-      });
-    } finally {
-      sftp.end();
-    }
-  }
-
-  private sftp(client: Client): Promise<SFTPWrapper> {
+  private sftp(client: Client, signal: AbortSignal): Promise<SFTPWrapper> {
     return new Promise((resolve, reject) => {
-      client.sftp((err, sftp) => (err ? reject(err) : resolve(sftp)));
+      client.sftp((error, sftp) => {
+        if (error) return reject(error);
+        if (signal.aborted) {
+          sftp.end();
+          return reject(signal.reason);
+        }
+        resolve(sftp);
+      });
     });
   }
 
   close(machineId: string, mode: Mode): void {
     const key = this.poolKey(machineId, mode);
-    const entry = this.pool.get(key);
-    if (!entry) return;
-    clearTimeout(entry.timer);
-    this.pool.delete(key);
-    try {
-      entry.client.end();
-    } catch {
-      /* noop */
+    for (const entry of this.pool) {
+      if (entry.key === key) this.closeEntry(entry, entry.busy);
     }
   }
 
   closeAll(): void {
-    for (const [key, entry] of this.pool) {
-      clearTimeout(entry.timer);
-      try {
-        entry.client.end();
-      } catch {
-        /* noop */
-      }
-      this.pool.delete(key);
-    }
+    for (const entry of this.pool) this.closeEntry(entry, entry.busy);
   }
 }

@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { readTheme, saveTheme, isTheme } = require('./theme.cjs');
 
 // 窗口切到后台、最小化或被其他窗口遮挡时，Chromium 默认会节流定时器，
 // 流式输出会停住。这里关掉节流，让打字队列在后台也能继续跑完。
@@ -62,6 +63,35 @@ async function boot() {
   return started.port;
 }
 
+function isThemeSender(event) {
+  if (!mainWindow || !started || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame) return false;
+  try {
+    return new URL(event.senderFrame.url).origin === 'http://127.0.0.1:' + started.port;
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.on('ssh-ai:theme:get', (event) => {
+  event.returnValue = isThemeSender(event) ? readTheme(app.getPath('userData')) : null;
+});
+
+ipcMain.on('ssh-ai:theme:set', (event, theme) => {
+  if (!isThemeSender(event) || !isTheme(theme)) {
+    event.returnValue = false;
+    return;
+  }
+  try {
+    saveTheme(app.getPath('userData'), theme);
+    mainWindow.setBackgroundColor(theme === 'light' ? '#f5f7fb' : '#0a0c10');
+    event.returnValue = true;
+  } catch (error) {
+    startupLog('theme save failed: ' + String(error));
+    event.returnValue = false;
+  }
+});
+
 function createWindow(port) {
   Menu.setApplicationMenu(null);
   mainWindow = new BrowserWindow({
@@ -69,11 +99,12 @@ function createWindow(port) {
     height: 860,
     minWidth: 1040,
     minHeight: 660,
-    backgroundColor: '#0a0c10',
+    backgroundColor: readTheme(app.getPath('userData')) === 'light' ? '#f5f7fb' : '#0a0c10',
     title: 'SSH AI',
     show: !smoke,
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

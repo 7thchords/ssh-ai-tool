@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { MachinePicker } from '../components/MachinePicker';
+import { ConversationList } from '../components/ConversationList';
 import type { ReactNode } from 'react';
 import { api, ApiError, streamChatRequest } from '../api';
 import { Modal } from '../components/Modal';
@@ -6,11 +9,16 @@ import { MarkdownContent } from '../components/MarkdownContent';
 import { appendDictation, useVoiceInput } from '../voice/useVoiceInput';
 import { VoiceButton, VoiceFeedback } from '../voice/VoiceControl';
 import { orderedSelectedIds, toggleTurnSelection } from '../selection';
-import type { IssueSummary, Machine, Mode, PermissionMode, Provider, Turn } from '../types';
+import type { IssueSummary, Machine, Mode, PermissionMode, Provider, SessionRecord, TargetInfo, Turn } from '../types';
 
 type ToolStatus = 'waiting' | 'running' | 'ok' | 'error' | 'denied' | 'stopped';
 
+function targetLabel(target: TargetInfo) {
+  return `${target.name} · ${target.account}@${target.host}:${target.port}`;
+}
+
 type ItemMeta = {
+  targets?: TargetInfo[];
   runId?: string;
   sessionId?: string;
   historical?: boolean;
@@ -23,6 +31,7 @@ type Item =
   | ({ kind: 'assistant'; id: string; content: string; streaming: boolean; final?: boolean } & ItemMeta)
   | ({
       kind: 'tool';
+      target?: TargetInfo;
       id: string;
       tool: string;
       command: string;
@@ -84,6 +93,9 @@ function ToolCard({
     <div className={`tool-card ${item.status}`}>
       <button type="button" className="tool-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
         <span className="tool-chevron">{open ? '▾' : '▸'}</span>
+        {item.target && <span className="tool-target" title={targetLabel(item.target)}>
+          {item.target.name} · {item.target.host}
+        </span>}
         <span className="tool-name">{item.tool}</span>
         <code className="tool-cmd">{item.command}</code>
         <span className={`badge risk-${item.risk}`}>{item.risk}</span>
@@ -92,6 +104,7 @@ function ToolCard({
 
       {open ? (
         <div className="tool-body">
+          {item.target && <strong className="target-detail">{targetLabel(item.target)}</strong>}
           <pre className="tool-command">{item.command}</pre>
 
           {approval ? (
@@ -175,6 +188,9 @@ function MessageRow({
       <div className="msg user">
         <div className="msg-meta">
           <span>你</span>
+          {item.targets?.length ? <span title={item.targets.map(targetLabel).join('\n')}>
+            {item.targets.length === 1 ? item.targets[0].name : `已选 ${item.targets.length} 台`}
+          </span> : null}
           <span className={`badge ${item.mode === 'rw' ? 'risk-L2' : 'risk-L0'}`}>
             {modeLabel}
           </span>
@@ -339,6 +355,7 @@ function turnToItems(turn: Turn): Item[] {
       kind: 'user',
       id: `${turn.id}-user`,
       content: turn.userText,
+      targets: turn.targets,
       mode: turn.mode,
       permission: turn.permission,
       runId: turn.id,
@@ -353,6 +370,7 @@ function turnToItems(turn: Turn): Item[] {
       items.push({
         kind: 'tool',
         id: event.id,
+        target: event.target,
         tool: event.tool,
         command: event.command,
         risk: event.risk,
@@ -379,21 +397,33 @@ function turnToItems(turn: Turn): Item[] {
     }
   });
 
+  if (turn.status !== 'done') {
+    items.push({
+      kind: 'error',
+      id: turn.id + '-status',
+      content: turn.status === 'error' ? turn.error || '任务执行失败' : '任务已停止或中断',
+    });
+  }
   return items;
 }
 
 export default function ChatPage({
+  sidebar,
+  showIssues,
   active,
   onNavigate,
   onOpenIssue,
 }: {
   active: boolean;
-  onNavigate: (view: 'machines' | 'credentials' | 'settings' | 'issues' | 'records') => void;
+  sidebar: HTMLDivElement | null;
+  showIssues: boolean;
+  onNavigate: (view: 'chat' | 'machines' | 'credentials' | 'settings' | 'issues' | 'records') => void;
   onOpenIssue: (issueId: string) => void;
 }) {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
-  const [machineId, setMachineId] = useState('');
+  const [machineIds, setMachineIds] = useState<string[]>([]);
+  const [picking, setPicking] = useState<'new' | 'edit' | null>(null);
   const [providerId, setProviderId] = useState('');
   const [mode, setMode] = useState<Mode>('ro');
   const [permission, setPermission] = useState<PermissionMode>('manual');
@@ -405,10 +435,9 @@ export default function ChatPage({
   const [runId, setRunId] = useState<string | undefined>();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState('');
-  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [contextTurns, setContextTurns] = useState<Turn[]>([]);
+  const [revision, setRevision] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const drafts = useRef(new Map<string, string>());
   const [selected, setSelected] = useState<string[]>([]);
   const [summarizing, setSummarizing] = useState(false);
   const [shake, setShake] = useState(false);
@@ -428,9 +457,14 @@ export default function ChatPage({
   const streamSeqRef = useRef(0);
   const activeStreamRef = useRef<number | null>(null);
 
-  const machine = machines.find((item) => item.id === machineId);
+  const chosen = machines.filter((item) => machineIds.includes(item.id));
+  const missing = chosen.length !== machineIds.length;
+  const accountName = (item: Machine) => mode === 'ro' ? item.roAccount : item.rwAccount;
+  const unconfigured = chosen.filter((item) => !accountName(item));
+  const showChat = Boolean(sessionId) || machineIds.length > 0;
+  const ready = chosen.length > 0 && !missing && unconfigured.length === 0;
+  const scopeLabel = chosen.map((m) => m.name + ' · ' + m.host).join('、');
   const provider = providers.find((item) => item.id === providerId);
-  const accountName = mode === 'ro' ? machine?.roAccount : machine?.rwAccount;
   const hasStreamingOutput = items.some((item) => item.kind === 'assistant' && item.streaming);
   const changeBaseMode = (next: Mode) => {
     setMode(next);
@@ -438,6 +472,7 @@ export default function ChatPage({
   };
 
   const selectableTurns = useMemo(() => {
+    if (!showIssues) return [];
     const map = new Map<string, { id: string; sessionId: string; hasUser: boolean; hasAssistant: boolean }>();
     for (const item of items) {
       if (!item.runId || !item.sessionId) continue;
@@ -460,39 +495,36 @@ export default function ChatPage({
       map.set(item.runId, info);
     }
     return [...map.values()].filter((item) => item.hasUser && item.hasAssistant);
-  }, [items]);
+  }, [items, showIssues]);
 
   const selectableIds = useMemo(() => new Set(selectableTurns.map((turn) => turn.id)), [selectableTurns]);
   const selectedSet = useMemo(() => new Set(selected), [selected]);
 
-  const refreshOptions = async () => {
+  const refreshOptions = async (signal: AbortSignal) => {
     try {
       const [machineList, providerList] = await Promise.all([
         api<Machine[]>('/api/machines'),
         api<Provider[]>('/api/providers'),
       ]);
+      if (signal.aborted) return;
       setMachines(machineList);
       setProviders(providerList);
-      setMachineId((current) =>
-        machineList.some((item) => item.id === current) ? current : machineList[0]?.id || '',
-      );
       setProviderId((current) =>
         providerList.some((item) => item.id === current)
           ? current
           : providerList.find((item) => item.isDefault)?.id || providerList[0]?.id || '',
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!signal.aborted) setError(err instanceof Error ? err.message : String(err));
     }
   };
 
   useEffect(() => {
-    void refreshOptions();
-  }, []);
-
-  useEffect(() => {
-    if (active) void refreshOptions();
-  }, [active]);
+    if (!active) return;
+    const controller = new AbortController();
+    void refreshOptions(controller.signal);
+    return () => controller.abort();
+  }, [active, sessionId]);
 
   useEffect(() => {
     setSelected((current) => {
@@ -505,45 +537,91 @@ export default function ChatPage({
     if (!autoScrollRef.current) return;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [items, busy]);
+  }, [items, busy, active]);
 
-  const resetConversation = () => {
-    voice.cancel();
-    const activeRun = runIdRef.current;
-    activeStreamRef.current = null;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    assistantIdRef.current = null;
-    runIdRef.current = null;
-    sessionIdRef.current = null;
-    setBusy(false);
-    if (activeRun) {
-      void api(`/api/runs/${activeRun}/cancel`, { method: 'POST' }).catch(() => undefined);
-    }
-    autoScrollRef.current = true;
-    setItems([]);
-    setSessionId(undefined);
-    setRunId(undefined);
-    setError('');
-    setSelected([]);
-    setHistoryCursor(null);
-    setHistoryLoaded(false);
-    setContextTurns([]);
-    setSummaryNotice(null);
-    setAlreadyIssues([]);
+  const rememberDraft = () => {
+    if (!sessionId) return;
+    if (input) drafts.current.set(sessionId, input);
+    else drafts.current.delete(sessionId);
   };
 
-  const onMachineChange = (id: string) => {
-    setMachineId(id);
-    resetConversation();
+  const showConversation = (next?: SessionRecord, turns: Turn[] = [], ids?: string[]) => {
+    voice.cancel();
+    setInput(next ? drafts.current.get(next.id) ?? '' : '');
+    setSessionId(next?.id);
+    setMachineIds(ids ?? next?.machineIds ?? (next?.machineId ? [next.machineId] : []));
+    if (next) setProviderId(next.providerId);
+    changeBaseMode('ro');
+    setItems(turns.flatMap(turnToItems));
+    autoScrollRef.current = true;
+    sessionIdRef.current = next?.id ?? null;
+    runIdRef.current = null;
+    assistantIdRef.current = null;
+    setRunId(undefined);
+    setSelected([]);
+    setSummaryNotice(null);
+    setAlreadyIssues([]);
+    setError('');
+    onNavigate('chat');
+  };
+
+  const openConversation = async (target?: SessionRecord, discard = false) => {
+    if (busy || loading || confirmOpen || picking) return;
+    if (!target) {
+      if (discard) showConversation();
+      else setPicking('new');
+      return;
+    }
+    if (target.id === sessionId) {
+      onNavigate('chat');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      const detail = await api<{ session: SessionRecord; turns: Turn[] }>('/api/sessions/' + target.id);
+      rememberDraft();
+      showConversation(detail.session, detail.turns);
+    } catch (err) {
+      onNavigate('chat');
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveMachines = async (ids: string[], availableMachines: Machine[]) => {
+    if (busy || loading || confirmOpen) throw new Error('请先结束当前任务');
+    if (picking === 'new') {
+      if (!ids.length) throw new Error('请至少选择一台机器');
+      rememberDraft();
+      setMachines(availableMachines);
+      showConversation(undefined, [], ids);
+      return;
+    }
+    setMachines(availableMachines);
+    if (ids.length === machineIds.length && ids.every((id) => machineIds.includes(id))) return;
+    if (sessionId) {
+      await api('/api/sessions/' + sessionId + '/machines', {
+        method: 'PUT', body: JSON.stringify({ machineIds: ids }),
+      });
+      setRevision((n) => n + 1);
+    }
+    setMachineIds(ids);
+    changeBaseMode('ro');
+    setError('');
   };
 
   const handleEvent = (event: string, data: any) => {
     switch (event) {
+      case 'history_notice':
+        setError(data.message);
+        break;
       case 'meta':
         runIdRef.current = data.runId;
         sessionIdRef.current = data.sessionId;
         setSessionId(data.sessionId);
+        setRevision((n) => n + 1);
         setRunId(data.runId);
         setItems((prev) => {
           let target = -1;
@@ -556,7 +634,7 @@ export default function ChatPage({
           }
           if (target < 0) return prev;
           return prev.map((item, index) =>
-            index === target ? { ...item, runId: data.runId, sessionId: data.sessionId } : item,
+            index === target ? { ...item, runId: data.runId, sessionId: data.sessionId, targets: data.targets } : item,
           );
         });
         break;
@@ -598,6 +676,7 @@ export default function ChatPage({
             {
               kind: 'tool',
               id: data.id,
+              target: data.target,
               tool: data.tool,
               command: data.command,
               risk: data.risk,
@@ -614,7 +693,7 @@ export default function ChatPage({
         setItems((prev) => {
           let attached = false;
           return prev.map((item) => {
-            if (!attached && item.kind === 'tool' && item.action === 'approve' && !item.approval) {
+            if (!attached && item.kind === 'tool' && item.id === data.callId && item.action === 'approve' && !item.approval) {
               attached = true;
               return { ...item, approval: { id: data.id, status: 'pending' as const } };
             }
@@ -705,9 +784,9 @@ export default function ChatPage({
   };
 
   const requestSend = () => {
-    if (voice.active || busy) return;
-    if (!machine) {
-      setError('请先选择一台机器');
+    if (voice.active || busy || loading) return;
+    if (!ready || picking) {
+      setError('请检查所选机器和对应的登录账号');
       return;
     }
     if (!provider) {
@@ -725,7 +804,8 @@ export default function ChatPage({
   };
 
   const doSend = async () => {
-    if (!machine || !provider || voice.active || busy) return;
+    if (!ready || !provider || voice.active || busy || loading || picking) return;
+    drafts.current.delete(sessionId ?? '');
     const text = input.trim();
     if (!text) return;
     setConfirmOpen(false);
@@ -745,13 +825,12 @@ export default function ChatPage({
     try {
       await streamChatRequest(
         {
-          machineId: machine.id,
+          machineIds,
           providerId: provider.id,
           mode,
           permission,
           message: text,
           sessionId,
-          contextTurnIds: contextTurns.map((turn) => turn.id),
         },
         (event, data) => {
           if (activeStreamRef.current !== streamId) return;
@@ -761,13 +840,15 @@ export default function ChatPage({
       );
     } catch (err) {
       if (activeStreamRef.current === streamId && (err as Error).name !== 'AbortError') {
-        setItems((prev) => [...prev, { kind: 'error', id: uid(), content: (err as Error).message }]);
+        if (!runIdRef.current) setInput(text);
+        handleEvent('error', { message: (err as Error).message });
       }
     } finally {
       if (activeStreamRef.current === streamId) {
         activeStreamRef.current = null;
         abortRef.current = null;
         assistantIdRef.current = null;
+        setRevision((n) => n + 1);
         setBusy(false);
       }
     }
@@ -784,6 +865,7 @@ export default function ChatPage({
     setBusy(false);
     setRunId(undefined);
     setError('');
+    setRevision((n) => n + 1);
 
     setItems((prev) => {
       let hadStreaming = false;
@@ -860,45 +942,6 @@ export default function ChatPage({
     setSelected(result.selected);
   };
 
-  const loadHistory = async () => {
-    if (!machine || historyLoading) return;
-    if (historyLoaded && !historyCursor) return;
-    setHistoryLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams({ machineId: machine.id, limit: '5' });
-      if (sessionId) params.set('excludeSessionId', sessionId);
-      if (historyLoaded && historyCursor) params.set('before', historyCursor);
-      const data = await api<{ turns: Turn[]; nextCursor: string | null }>(`/api/history?${params.toString()}`);
-      setHistoryLoaded(true);
-      setHistoryCursor(data.nextCursor);
-      if (data.turns.length === 0) {
-        setError('没有更早的历史对话');
-        return;
-      }
-      const existing = new Set(items.map((item) => item.runId).filter(Boolean));
-      const freshTurns = data.turns.filter((turn) => !existing.has(turn.id));
-      if (freshTurns.length === 0) {
-        setError(data.nextCursor ? '当前页都是已显示的对话，再点一次加载更早的内容' : '没有更早的历史对话');
-        return;
-      }
-      setItems((prev) => [...freshTurns.flatMap(turnToItems), ...prev]);
-      setContextTurns((prev) => {
-        const map = new Map(prev.map((turn) => [turn.id, turn]));
-        for (const turn of freshTurns) map.set(turn.id, turn);
-        return [...map.values()].sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-      });
-      autoScrollRef.current = false;
-      requestAnimationFrame(() => {
-        if (listRef.current) listRef.current.scrollTop = 0;
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setHistoryLoading(false);
-    }
-  };
-
   const summarizeSelection = async () => {
     const ids = orderedSelectedIds(selected, selectableTurns);
     if (ids.length === 0) return;
@@ -926,19 +969,51 @@ export default function ChatPage({
 
   return (
     <div className="page chat-page">
+      {sidebar && createPortal(
+        <ConversationList current={sessionId} locked={busy || loading || confirmOpen || !!picking} revision={revision}
+          onReturn={!active ? () => onNavigate('chat') : undefined}
+          onOpen={openConversation}
+          onDelete={(id) => {
+            drafts.current.delete(id);
+            if (id === sessionId) void openConversation(undefined, true);
+          }} />,
+        sidebar,
+      )}
+      {picking && createPortal(
+        <MachinePicker key={picking} selected={picking === 'new' ? [] : machineIds}
+          creating={picking === 'new'} requireSelection={picking === 'new' || !sessionId}
+          onSave={saveMachines} onClose={() => setPicking(null)}
+          onManage={() => { setPicking(null); onNavigate('machines'); }} />,
+        document.body,
+      )}
+
+      {error ? (
+        <div className="banner error">
+          <span>{error}</span>
+          <button className="icon-btn" onClick={() => setError('')}>×</button>
+        </div>
+      ) : null}
+
+      {!showChat ? (
+        <div className="chat-home">
+          <div className="chat-empty-mark">›_</div>
+          <h1>SSH AI 运维助手</h1>
+          {loading ? <p className="muted">正在加载对话…</p> : (
+            <>
+              <button className="btn primary home-new-conversation" disabled={!!picking}
+                onClick={() => void openConversation()}>＋ 新对话</button>
+              <p className="muted">选择机器，开始运维任务</p>
+            </>
+          )}
+        </div>
+      ) : <>
       <header className="chat-head">
         <div className="chat-head-left">
-          <div className="field inline">
-            <span className="field-label">机器</span>
-            <select value={machineId} onChange={(event) => onMachineChange(event.target.value)}>
-              <option value="">选择机器…</option>
-              {machines.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name} · {item.host}
-                </option>
-              ))}
-            </select>
-          </div>
+          <button className="btn scope-button" aria-label="增减机器" title={scopeLabel || '增减机器'}
+            disabled={busy || loading || confirmOpen || voice.active} onClick={() => setPicking('edit')}>
+            {chosen.length > 1 && <strong>{chosen.length} 台</strong>}
+            <span>{scopeLabel || '未选择机器'}</span> <span>增减机器 ▾</span>
+          </button>
 
           <div className="segmented" title="本次任务使用的模式">
             <button className={mode === 'ro' ? 'active' : ''} onClick={() => changeBaseMode('ro')} disabled={busy}>
@@ -956,33 +1031,21 @@ export default function ChatPage({
         </div>
 
         <div className="chat-head-right">
-          {machine ? (
-            <span className={`account-chip ${mode === 'rw' ? 'warning' : ''}`}>
-              {mode === 'ro' ? '只读' : '读写'} · {accountName || '未配置账号'}
+          {chosen.length > 0 ? (
+            <span className={`account-chip ${mode === 'rw' ? 'warning' : ''}`}
+              title={chosen.map((m) => m.name + ' · ' + (accountName(m) || '未配置')).join('\n')}>
+              {mode === 'ro' ? '只读' : '读写'} · {chosen.length === 1 ? accountName(chosen[0]) || '未配置账号' : chosen.length + ' 台机器'}
             </span>
           ) : null}
           {busy || hasStreamingOutput ? (
             <button className="btn danger small" onClick={stop}>
               停止
             </button>
-          ) : (
-            <button className="btn ghost small" onClick={resetConversation} disabled={items.length === 0}>
-              新对话
-            </button>
-          )}
+          ) : null}
         </div>
       </header>
 
-      {error ? (
-        <div className="banner error">
-          <span>{error}</span>
-          <button className="icon-btn" onClick={() => setError('')}>
-            ×
-          </button>
-        </div>
-      ) : null}
-
-      {summaryNotice ? (
+      {showIssues && summaryNotice ? (
         <div className="banner ok">
           <span>已生成问题汇总：{summaryNotice.summary.slice(0, 80)}{summaryNotice.summary.length > 80 ? '…' : ''}</span>
           <button className="btn small" onClick={() => onNavigate('issues')}>
@@ -1009,9 +1072,14 @@ export default function ChatPage({
         </div>
       ) : null}
 
-      {machine && mode === 'ro' && !machine.roAccount ? (
+      {missing || (sessionId && !chosen.length) ? (
         <div className="banner warn">
-          <span>这台机器还没有配置只读账号，只读模式无法登录。</span>
+          <span>{missing ? '所选机器已被删除，请重新核对本对话的机器。' : '请选择机器后继续对话。'}</span>
+          <button className="btn small" disabled={busy || loading} onClick={() => setPicking('edit')}>选择机器</button>
+        </div>
+      ) : unconfigured.length > 0 ? (
+        <div className="banner warn">
+          <span>{unconfigured.map((m) => m.name).join('、')} 未配置{mode === 'ro' ? '只读' : '读写'}账号，请配置或取消选择。</span>
           <button className="btn small" onClick={() => onNavigate('machines')}>
             去配置
           </button>
@@ -1032,40 +1100,15 @@ export default function ChatPage({
           autoScrollRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 8;
         }}
       >
-        <div className="history-bar">
-          <button
-            className="btn ghost small"
-            onClick={loadHistory}
-            disabled={!machine || historyLoading || (historyLoaded && !historyCursor)}
-          >
-            {historyLoading
-              ? '加载中…'
-              : !historyLoaded
-                ? '历史对话'
-                : historyCursor
-                  ? '加载更早 5 条'
-                  : '没有更早的对话'}
-          </button>
-          <span className="muted">每次加载 5 条，加载出的历史对话会自动关联为上下文</span>
-        </div>
-
-        {contextTurns.length > 0 ? (
-          <div className="history-context-bar">
-            <span>已关联历史对话 {contextTurns.length} 条，后续消息会自动带上这些上下文。</span>
-            <button className="btn ghost small" onClick={() => setContextTurns([])} disabled={busy}>
-              取消关联
-            </button>
-          </div>
-        ) : null}
-
-        {items.length === 0 ? (
+        {loading && <div className="muted">正在加载对话…</div>}
+        {!loading && !sessionId && items.length === 0 ? (
           <div className="chat-empty">
             <div className="chat-empty-mark">›_</div>
-            <h2>选择机器，然后告诉我要查什么</h2>
+            <h2>告诉我要查什么</h2>
             <p className="muted">
               只读模式只能诊断；读写模式可修改，手动模式的写操作会先确认，完全权限直接执行。
             </p>
-            {!machine ? (
+            {machines.length === 0 ? (
               <div className="empty-actions">
                 <button className="btn primary" onClick={() => onNavigate('machines')}>
                   先添加一台机器
@@ -1083,14 +1126,14 @@ export default function ChatPage({
           </div>
         ) : null}
 
-        {renderConversation(items, decideApproval, {
+        {!loading && renderConversation(items, decideApproval, showIssues ? {
           selected: selectedSet,
           selectable: selectableIds,
           onToggle: toggleTurn,
-        })}
+        } : undefined)}
       </div>
 
-      {selected.length > 0 ? (
+      {showIssues && selected.length > 0 ? (
         <div className={`selection-bar ${shake ? 'shake' : ''}`}>
           <span>
             已选 <strong>{selected.length}</strong> 条对话
@@ -1111,13 +1154,13 @@ export default function ChatPage({
             placeholder={busy ? '任务执行中…' : '描述你要查或要改的事情，Enter 发送，Shift+Enter 换行'}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 requestSend();
               }
             }}
             rows={3}
-            disabled={busy || voice.active}
+            disabled={busy || loading || voice.active || !!picking}
           />
           <VoiceFeedback voice={voice} />
           <div className="composer-toolbar">
@@ -1154,13 +1197,13 @@ export default function ChatPage({
               </div>
               <VoiceButton
                 voice={voice}
-                disabled={busy || confirmOpen}
+                disabled={busy || loading || confirmOpen || !!picking}
                 onComplete={(text) => setInput((draft) => appendDictation(draft, text))}
               />
               <button
                 className="send-arrow"
                 onClick={requestSend}
-                disabled={busy || voice.active || !input.trim() || !machine}
+                disabled={busy || loading || voice.active || !input.trim() || !ready || !provider}
                 title="发送"
                 aria-label="发送"
               >
@@ -1180,7 +1223,7 @@ export default function ChatPage({
         </div>
       </div>
 
-      {alreadyIssues.length > 0 ? (
+      {showIssues && alreadyIssues.length > 0 ? (
         <Modal
           title="所选对话已有汇总"
           onClose={() => setAlreadyIssues([])}
@@ -1209,7 +1252,7 @@ export default function ChatPage({
         </Modal>
       ) : null}
 
-      {confirmOpen && machine && provider ? (
+      {confirmOpen && ready && provider ? (
         <Modal
           title="确认发送"
           onClose={() => setConfirmOpen(false)}
@@ -1225,25 +1268,17 @@ export default function ChatPage({
           }
         >
           <div className="confirm-grid">
-            <div>
-              <span className="muted">机器</span>
-              <strong>{machine.name}</strong>
-            </div>
-            <div>
-              <span className="muted">地址</span>
-              <strong>
-                {machine.host}:{machine.port}
-              </strong>
-            </div>
+            {chosen.map((m) => (
+              <div className="span-2" key={m.id}>
+                <span className="muted">{m.name}</span>
+                <strong className="target-detail">{accountName(m)}@{m.host}:{m.port}</strong>
+              </div>
+            ))}
             <div>
               <span className="muted">模式</span>
               <strong className={mode === 'rw' ? 'warn-text' : ''}>
                 {mode === 'ro' ? '只读' : '读写 · 手动模式'}
               </strong>
-            </div>
-            <div>
-              <span className="muted">账号</span>
-              <strong>{accountName || '未配置'}</strong>
             </div>
             <div>
               <span className="muted">模型</span>
@@ -1259,6 +1294,7 @@ export default function ChatPage({
           )}
         </Modal>
       ) : null}
+      </>}
     </div>
   );
 }

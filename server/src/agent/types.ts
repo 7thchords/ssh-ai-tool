@@ -1,8 +1,11 @@
-import type { Credential, Machine, Mode, PermissionMode, Provider } from '../types.js';
+import type { Credential, Machine, TargetInfo, Mode, PermissionMode, Provider } from '../types.js';
+import type { LlmMessage } from './llm.js';
 import type { Risk } from '../ssh/policy.js';
 
 export interface ApprovalRequest {
   id: string;
+  callId: string;
+  target: TargetInfo;
   tool: string;
   command: string;
   risk: Risk;
@@ -10,6 +13,7 @@ export interface ApprovalRequest {
 }
 
 export interface AuditRecord {
+  target?: TargetInfo;
   runId: string;
   tool: string;
   command: string;
@@ -22,27 +26,31 @@ export interface AuditRecord {
 }
 
 export type AgentEvent =
-  | { type: 'meta'; runId: string; mode: Mode; account: string; machineId: string; provider: string }
   | { type: 'step'; index: number }
   | { type: 'token'; text: string }
-  | { type: 'tool_call'; id: string; tool: string; command: string; risk: Risk; action: 'allow' | 'approve' | 'deny' }
-  | { type: 'approval_required'; id: string; tool: string; command: string; risk: Risk; reason: string }
+  | { type: 'tool_call'; target?: TargetInfo; id: string; tool: string; command: string; risk: Risk; action: 'allow' | 'approve' | 'deny' }
+  | ({ type: 'approval_required' } & ApprovalRequest)
   | { type: 'approval_result'; id: string; approved: boolean }
-  | { type: 'tool_result'; id: string; tool: string; ok: boolean; exitCode: number | null; output: string; durationMs: number }
+  | { type: 'tool_result'; target?: TargetInfo; id: string; tool: string; ok: boolean; exitCode: number | null; output: string; durationMs: number }
   | { type: 'final'; content: string }
   | { type: 'error'; message: string };
 
+export interface AgentTarget {
+  machine: Machine;
+  info: TargetInfo;
+  resolve: () => { credential: Credential; secret: string };
+}
+
 export interface AgentRunInput {
   runId: string;
-  machine: Machine;
+  targets: AgentTarget[];
+  requireMachineId: boolean;
   mode: Mode;
   permission?: PermissionMode;
-  account: string;
-  credential: Credential;
-  secret: string;
   provider: Provider;
   apiKey: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string; mode?: Mode; permission?: PermissionMode }>;
+  history: LlmMessage[];
+  lookupHistory: (args: Record<string, unknown>) => string;
   userText: string;
   ssh: import('../ssh/manager.js').SshManager;
   signal: AbortSignal;

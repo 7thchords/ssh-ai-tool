@@ -76,6 +76,7 @@ const reader = chat.body.getReader();
 const decoder = new TextDecoder();
 let buffer = '';
 let runId = null;
+let sessionId = null;
 let done = false;
 while (!done) {
   const { done: finished, value } = await reader.read();
@@ -90,7 +91,10 @@ while (!done) {
     if (eventLine && dataLine) {
       const event = eventLine.slice(6).trim();
       const data = JSON.parse(dataLine.slice(5).trim());
-      if (event === 'meta') runId = data.runId;
+      if (event === 'meta') {
+        runId = data.runId;
+        sessionId = data.sessionId;
+      }
       if (event === 'done') done = true;
     }
     split = buffer.indexOf('\n\n');
@@ -98,25 +102,15 @@ while (!done) {
 }
 if (!runId) throw new Error('no runId');
 
-const history = await json(`/api/history?machineId=${machine.data.id}&limit=5`);
-console.log('history', history.status, history.data.turns?.length, history.data.nextCursor);
+const history = await json(`/api/sessions/${sessionId}`);
 if (history.status !== 200 || history.data.turns.length !== 1) throw new Error('history failed');
 const turn = history.data.turns[0];
 if (turn.id !== runId) throw new Error('history run mismatch');
 if (!turn.events.some((event) => event.type === 'assistant')) throw new Error('history missing assistant');
 if (!turn.events.some((event) => event.type === 'tool')) throw new Error('history missing tool');
 
-const tree = await json('/api/records/tree');
-console.log('tree', JSON.stringify(tree.data));
-if (tree.status !== 200 || tree.data.length !== 1 || tree.data[0].dates.length !== 1) {
-  throw new Error('archive tree failed');
-}
-const day = await json(
-  `/api/records/day?machineId=${machine.data.id}&date=${encodeURIComponent(tree.data[0].dates[0].date)}`,
-);
-if (day.status !== 200 || day.data.turns.length !== 1) throw new Error('day archive failed');
-if (!day.data.turns[0].events.some((event) => event.type === 'tool' && event.output)) {
-  throw new Error('archive missing tool output');
+if (!turn.events.some((event) => event.type === 'tool' && event.output)) {
+  throw new Error('history missing tool output');
 }
 
 const summarize = await json('/api/issues/summarize', {
@@ -150,4 +144,4 @@ const again = await json('/api/issues/summarize', {
 });
 if (again.status !== 200) throw new Error('resummarize after delete failed');
 
-console.log('OK: archive, history, summarize, duplicate, delete, resummarize');
+console.log('OK: session history, summarize, duplicate, delete, resummarize');

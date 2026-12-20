@@ -18,7 +18,7 @@
     "start": "node server/dist/index.js",
     "app": "node scripts/launch-app.mjs",
     "app:dev": "vite build --config web/vite.config.ts && tsc -p server/tsconfig.json && node scripts/launch-app.mjs",
-    "test": "tsc -p server/tsconfig.json && node server/test/policy.test.mjs && node server/test/archive.test.mjs",
+    "test": "tsc -p server/tsconfig.json && node server/test/policy.test.mjs && node server/test/archive.test.mjs && node server/test/conversations.test.mjs && node server/test/ssh-timeout.test.mjs && node server/test/voice-cache.test.mjs",
     "mock": "node scripts/mock-llm.mjs"
   },
   "dependencies": {

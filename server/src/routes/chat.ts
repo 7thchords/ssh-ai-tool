@@ -2,10 +2,10 @@ import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { AppContext } from '../context.js';
 import { now, resolveAccount, secretKeyForProvider } from '../context.js';
-import { runAgent, RUN_TIMEOUT_MESSAGE, RUN_TIMEOUT_MS } from '../agent/loop.js';
-import type { ApprovalRequest } from '../agent/types.js';
-import { archiveTurn } from '../archive.js';
-import type { ChatMessage, Mode, PermissionMode, RunRecord, Session, Turn } from '../types.js';
+import { conversationHistory, lookupHistory, prepareHistory } from '../agent/memory.js';
+import { runAgent } from '../agent/loop.js';
+import type { AgentTarget, ApprovalRequest } from '../agent/types.js';
+import type { ChatMessage, Machine, Mode, PermissionMode, RunRecord, Session, Turn } from '../types.js';
 
 const pendingApprovals = new Map<string, (approved: boolean) => void>();
 const activeRuns = new Map<string, AbortController>();
@@ -21,14 +21,109 @@ function sseSend(reply: FastifyReply, event: string, payload: unknown): void {
   }
 }
 
+function selectedMachines(ctx: AppContext, ids: unknown): Machine[] {
+  if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new Error('机器列表无效或重复');
+  return ids.map((id) => {
+    const machine = ctx.store.data.machines.find((item) => item.id === id);
+    if (!machine) throw new Error('机器不存在，请重新选择');
+    return machine;
+  });
+}
+
+function sessionMachines(machines: Machine[]) {
+  return {
+    machineIds: machines.map((machine) => machine.id),
+    machineId: machines.length === 1 ? machines[0].id : undefined,
+    machineName: machines.map((machine) => machine.name).join('、'),
+  };
+}
+
+// Freeze the authorized endpoint and identity across model calls and approval waits.
+// Keep credentials and secrets out of the prompt, event stream and persisted snapshots.
+function bindTarget(ctx: AppContext, original: Machine, mode: Mode): AgentTarget {
+  const machine = structuredClone(original);
+  const { id: machineId, name, host, port } = machine;
+  const { credential, secret } = resolveAccount(ctx, machine, mode);
+  const { id, username: account, updatedAt } = credential;
+  return {
+    machine,
+    info: { machineId, name, host, port, account },
+    resolve() {
+      const current = ctx.store.data.machines.find((item) => item.id === machineId);
+      if (!current || current.host !== host || current.port !== port || current.name !== name ||
+          (machine.hostFingerprint && current.hostFingerprint !== machine.hostFingerprint)) {
+        throw new Error('目标机器已变更或移除，请重新核对');
+      }
+      machine.hostFingerprint = current.hostFingerprint;
+      const live = resolveAccount(ctx, current, mode);
+      if (live.credential.id !== id || live.credential.username !== account ||
+          live.credential.updatedAt !== updatedAt || live.secret !== secret) {
+        throw new Error('目标机器的登录凭据已变更，请重新核对');
+      }
+      return live;
+    },
+  };
+}
+
 export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
-  app.get('/api/sessions', async (request) => {
-    const { machineId } = request.query as { machineId?: string };
-    const sessions = ctx.store.data.sessions
-      .filter((session) => !machineId || session.machineId === machineId)
-      .slice()
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return sessions;
+  const running = (sessionId: string) =>
+    ctx.store.data.runs.some((run) => run.sessionId === sessionId && activeRuns.has(run.id));
+
+  app.get('/api/sessions', async () =>
+    ctx.store.data.sessions.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+  );
+
+  app.get('/api/sessions/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const session = ctx.store.data.sessions.find((item) => item.id === id);
+    if (!session) return reply.code(404).send({ error: '对话不存在' });
+    const turns = ctx.store.data.turns
+      .filter((turn) => turn.sessionId === id)
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    return { session, turns };
+  });
+
+  app.put('/api/sessions/:id/machines', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const session = ctx.store.data.sessions.find((s) => s.id === id);
+    if (!session) return reply.code(404).send({ error: '对话不存在' });
+    if (running(id)) return reply.code(409).send({ error: '任务运行期间不能更换机器' });
+    const { machineIds } = (request.body ?? {}) as { machineIds?: unknown };
+    try {
+      const scope = sessionMachines(selectedMachines(ctx, machineIds));
+      Object.assign(session, scope, { requiresExplicitTarget: true, updatedAt: now() });
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
+    }
+    ctx.store.save();
+    return session;
+  });
+
+  app.patch('/api/sessions/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const session = ctx.store.data.sessions.find((item) => item.id === id);
+    if (!session) return reply.code(404).send({ error: '对话不存在' });
+    const { title } = (request.body ?? {}) as { title?: unknown };
+    if (typeof title !== 'string' || !title.trim() || title.trim().length > 100) {
+      return reply.code(400).send({ error: '请输入 1 到 100 个字符的标题' });
+    }
+    session.title = title.trim();
+    ctx.store.save();
+    return session;
+  });
+
+  app.delete('/api/sessions/:id', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const db = ctx.store.data;
+    if (!db.sessions.some((session) => session.id === id)) return reply.code(404).send({ error: '对话不存在' });
+    if (running(id)) return reply.code(409).send({ error: '请先停止当前任务' });
+    // Command audit records have an independent lifetime.
+    db.sessions = db.sessions.filter((s) => s.id !== id);
+    db.messages = db.messages.filter((m) => m.sessionId !== id);
+    db.turns = db.turns.filter((turn) => turn.sessionId !== id);
+    db.issues = db.issues.filter((issue) => issue.sessionId !== id);
+    ctx.store.save();
+    return { ok: true };
   });
 
   app.get('/api/sessions/:id/messages', async (request, reply) => {
@@ -45,7 +140,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const resolve = pendingApprovals.get(id);
     if (!resolve) return reply.code(404).send({ error: '审批已失效或已完成' });
     const body = (request.body ?? {}) as { approved?: boolean };
-    resolve(Boolean(body.approved));
+    resolve(body.approved === true);
     return { ok: true };
   });
 
@@ -65,13 +160,25 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
   app.post('/api/chat', async (request, reply) => {
     const body = (request.body ?? {}) as any;
     const message = typeof body.message === 'string' ? body.message.trim() : '';
-    const mode: Mode = body.mode === 'ro' ? 'ro' : 'rw';
+    const mode: Mode = body.mode === 'rw' ? 'rw' : 'ro';
     const permission: PermissionMode = mode === 'rw' && body.permission === 'full' ? 'full' : 'manual';
     if (!message) return reply.code(400).send({ error: '消息不能为空' });
 
-    const machine = ctx.store.data.machines.find((item) => item.id === body.machineId);
-    if (!machine) return reply.code(400).send({ error: '请选择一台机器' });
-
+    if (body.machineIds !== undefined && body.machineId !== undefined) {
+      return reply.code(400).send({ error: '请只提交一份机器清单' });
+    }
+    const ids = body.machineIds === undefined ? [body.machineId] : body.machineIds;
+    if (!Array.isArray(ids) || !ids.length) return reply.code(400).send({ error: '请至少选择一台机器' });
+    let session: Session | undefined;
+    if (body.sessionId !== undefined) {
+      session = ctx.store.data.sessions.find((item) => item.id === body.sessionId);
+      if (!session) return reply.code(404).send({ error: '对话不存在，请新建对话' });
+      const allowed = session.machineIds ?? [session.machineId];
+      if (ids.length !== allowed.length || !allowed.every((id) => ids.includes(id))) {
+        return reply.code(409).send({ error: '对话的机器范围已变化，请重新打开对话核对' });
+      }
+      if (running(session.id)) return reply.code(409).send({ error: '当前对话有任务正在运行' });
+    }
     const provider =
       (typeof body.providerId === 'string' && ctx.store.data.providers.find((item) => item.id === body.providerId)) ||
       ctx.store.data.providers.find((item) => item.isDefault) ||
@@ -83,74 +190,44 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       return reply.code(400).send({ error: '还没有填写 DeepSeek API Key，请到设置页填写后重试' });
     }
 
-    let account;
+    let machines: Machine[];
+    let targets: AgentTarget[];
     try {
-      account = resolveAccount(ctx, machine, mode);
+      machines = selectedMachines(ctx, ids);
+      targets = machines.map((machine) => bindTarget(ctx, machine, mode));
     } catch (error) {
       return reply.code(400).send({ error: error instanceof Error ? error.message : String(error) });
     }
 
-    let session: Session | undefined;
-    if (typeof body.sessionId === 'string') {
-      session = ctx.store.data.sessions.find((item) => item.id === body.sessionId);
-    }
+    const snapshots = targets.map((target) => target.info);
+    const single = snapshots.length === 1 ? snapshots[0] : undefined;
     if (!session) {
       session = {
         id: crypto.randomUUID(),
-        machineId: machine.id,
+        ...sessionMachines(machines),
+        requiresExplicitTarget: machines.length > 1,
         providerId: provider.id,
-        title: message.slice(0, 60),
+        title: message.replace(/\s+/g, ' ').slice(0, 60),
         createdAt: now(),
         updatedAt: now(),
       };
       ctx.store.data.sessions.push(session);
     }
-    session.machineId = machine.id;
     session.providerId = provider.id;
     session.updatedAt = now();
 
-    const requestedContextIds: string[] = Array.isArray(body.contextTurnIds)
-      ? Array.from(new Set(body.contextTurnIds.filter((id: unknown): id is string => typeof id === 'string')))
-      : [];
-    const contextTurns = requestedContextIds
-      .map((id) => ctx.store.data.turns.find((turn) => turn.id === id))
-      .filter(
-        (turn): turn is Turn =>
-          Boolean(
-            turn &&
-              turn.machineId === machine.id &&
-              turn.sessionId !== session!.id &&
-              turn.status === 'done',
-          ),
-      )
-      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-
-    const history: Array<{
-      role: 'user' | 'assistant';
-      content: string;
-      mode: Mode;
-      permission?: PermissionMode;
-    }> = [];
-    for (const turn of contextTurns) {
-      const assistant = turn.events
-        .filter((event) => event.type === 'assistant')
-        .map((event) => event.content)
-        .join('\n');
-      if (!assistant.trim()) continue;
-      history.push({ role: 'user', content: turn.userText, mode: turn.mode, permission: turn.permission });
-      history.push({ role: 'assistant', content: assistant, mode: turn.mode, permission: turn.permission });
-    }
-    const sessionHistory = ctx.store.data.messages
-      .filter((item) => item.sessionId === session!.id)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .slice(-12)
-      .map((item) => ({ role: item.role, content: item.content, mode: item.mode, permission: item.permission }));
-    history.push(...sessionHistory);
+    // Only the selected conversation contributes context, even on the same machine.
+    const sessionId = session.id;
+    const historyEntries = conversationHistory(
+      ctx.store.data.messages.filter((item) => item.sessionId === sessionId),
+      ctx.store.data.turns.filter((item) => item.sessionId === sessionId),
+    );
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
       sessionId: session.id,
       role: 'user',
+      targets: snapshots,
       content: message,
       mode,
       permission,
@@ -161,10 +238,11 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const run: RunRecord = {
       id: crypto.randomUUID(),
       sessionId: session.id,
-      machineId: machine.id,
+      machineId: single?.machineId,
+      targets: snapshots,
       mode,
       permission,
-      account: account.credential.username,
+      account: single?.account,
       status: 'running',
       startedAt: now(),
     };
@@ -173,10 +251,11 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const turn: Turn = {
       id: run.id,
       sessionId: session.id,
-      machineId: machine.id,
+      machineId: single?.machineId,
+      targets: snapshots,
       mode,
       permission,
-      account: account.credential.username,
+      account: single?.account,
       startedAt: run.startedAt,
       status: 'running',
       userText: message,
@@ -196,13 +275,6 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const controller = new AbortController();
     activeRuns.set(run.id, controller);
 
-    let timeoutTriggered = false;
-    const timeoutTimer = setTimeout(() => {
-      timeoutTriggered = true;
-      controller.abort();
-    }, RUN_TIMEOUT_MS);
-    timeoutTimer.unref?.();
-
     const heartbeat = setInterval(() => {
       if (!reply.raw.writableEnded && !reply.raw.destroyed) reply.raw.write(': ping\n\n');
     }, 15_000);
@@ -218,53 +290,51 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       sessionId: session.id,
       mode,
       permission,
-      account: account.credential.username,
-      machineId: machine.id,
-      machineName: machine.name,
+      account: single?.account,
+      machineId: single?.machineId,
+      targets: snapshots,
+      machineName: single?.name,
       provider: provider.name,
     });
 
     let finalText = '';
     try {
+      const context = await prepareHistory(session, historyEntries, provider, apiKey, controller.signal, () => ctx.store.save());
+      if (context.incomplete) {
+        sseSend(reply, 'history_notice', { message: '部分早期历史尚未完成摘要，仍可通过历史查询工具读取。' });
+      }
       for await (const event of runAgent({
         runId: run.id,
-        machine,
+        targets,
+        requireMachineId: !!session.requiresExplicitTarget,
         mode,
         permission,
-        account: account.credential.username,
-        credential: account.credential,
-        secret: account.secret,
         provider,
         apiKey,
-        history,
+        history: context.messages,
+        lookupHistory: (args) => lookupHistory(historyEntries, args),
         userText: message,
         ssh: ctx.ssh,
         signal: controller.signal,
         requestApproval: (approval: ApprovalRequest) =>
           new Promise<boolean>((resolve) => {
-            const timer = setTimeout(() => {
-              pendingApprovals.delete(approval.id);
-              resolve(false);
-            }, APPROVAL_TIMEOUT_MS);
-            pendingApprovals.set(approval.id, (approved) => {
+            if (controller.signal.aborted) return resolve(false);
+            const finish = (approved: boolean) => {
               clearTimeout(timer);
               pendingApprovals.delete(approval.id);
+              controller.signal.removeEventListener('abort', cancel);
               resolve(approved);
-            });
-            controller.signal.addEventListener(
-              'abort',
-              () => {
-                clearTimeout(timer);
-                pendingApprovals.delete(approval.id);
-                resolve(false);
-              },
-              { once: true },
-            );
+            };
+            const cancel = () => finish(false);
+            const timer = setTimeout(cancel, APPROVAL_TIMEOUT_MS);
+            pendingApprovals.set(approval.id, finish);
+            controller.signal.addEventListener('abort', cancel, { once: true });
           }),
         onAudit: (record) => {
           const toolEvent = {
             type: 'tool' as const,
             id: crypto.randomUUID(),
+            target: record.target,
             tool: record.tool,
             command: record.command,
             risk: record.risk,
@@ -281,6 +351,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
             id: crypto.randomUUID(),
             createdAt: now(),
             runId: record.runId,
+            target: record.target,
             tool: record.tool,
             command: record.command,
             risk: record.risk,
@@ -303,23 +374,24 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       }
     } catch (error) {
       const aborted = controller.signal.aborted;
-      run.status = timeoutTriggered ? 'error' : aborted ? 'cancelled' : 'error';
-      turn.status = timeoutTriggered ? 'error' : aborted ? 'cancelled' : 'error';
+      run.status = aborted ? 'cancelled' : 'error';
+      turn.status = aborted ? 'cancelled' : 'error';
       turn.endedAt = now();
-      if (timeoutTriggered) {
-        sseSend(reply, 'error', { type: 'error', message: RUN_TIMEOUT_MESSAGE });
-      } else if (!aborted) {
-        sseSend(reply, 'error', { type: 'error', message: error instanceof Error ? error.message : String(error) });
+      if (turn.status === 'error') {
+        turn.error = error instanceof Error ? error.message : String(error);
+        sseSend(reply, 'error', { type: 'error', message: turn.error });
       }
     } finally {
       clearInterval(heartbeat);
-      clearTimeout(timeoutTimer);
       run.endedAt = turn.endedAt ?? now();
       if (finalText) {
         const assistantMessage: ChatMessage = {
           id: crypto.randomUUID(),
           sessionId: session.id,
           role: 'assistant',
+          targets: snapshots.filter((info) => turn.events.some(
+            (event) => event.type === 'tool' && event.target?.machineId === info.machineId && event.approved !== false,
+          )),
           content: finalText,
           mode,
           permission,
@@ -329,14 +401,6 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       }
       session.updatedAt = now();
       ctx.store.save();
-
-      if (turn.status === 'done' && finalText) {
-        try {
-          archiveTurn(ctx.store, machine, turn);
-        } catch (error) {
-          console.error('archive turn failed:', error);
-        }
-      }
 
       activeRuns.delete(run.id);
       sseSend(reply, 'done', { type: 'done', runId: run.id, status: run.status });

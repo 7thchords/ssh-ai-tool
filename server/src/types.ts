@@ -23,6 +23,7 @@ export interface Machine {
   osPretty?: string;
   hostFingerprint?: string;
   notes?: string;
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
   lastConnectedAt?: string;
@@ -41,16 +42,29 @@ export interface Provider {
   updatedAt: string;
 }
 
+export interface TargetInfo {
+  machineId: string;
+  name: string;
+  host: string;
+  port: number;
+  account: string;
+}
+
 export interface Session {
   id: string;
-  machineId: string;
+  machineId?: string;
+  machineIds?: string[];
+  requiresExplicitTarget?: boolean;
+  memory?: { throughId: string; summary: string };
   providerId: string;
+  machineName?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface ChatMessage {
+  targets?: TargetInfo[];
   id: string;
   sessionId: string;
   role: 'user' | 'assistant';
@@ -63,7 +77,8 @@ export interface ChatMessage {
 export interface RunRecord {
   id: string;
   sessionId: string;
-  machineId: string;
+  machineId?: string;
+  targets?: TargetInfo[];
   mode: Mode;
   permission?: PermissionMode;
   account?: string;
@@ -73,6 +88,7 @@ export interface RunRecord {
 }
 
 export interface ToolCallRecord {
+  target?: TargetInfo;
   id: string;
   runId: string;
   tool: string;
@@ -89,6 +105,7 @@ export type TurnEvent =
   | { type: 'user'; content: string; at: string }
   | {
       type: 'tool';
+      target?: TargetInfo;
       id: string;
       tool: string;
       command: string;
@@ -104,13 +121,15 @@ export type TurnEvent =
 export interface Turn {
   id: string;
   sessionId: string;
-  machineId: string;
+  machineId?: string;
+  targets?: TargetInfo[];
   mode: Mode;
   permission?: PermissionMode;
   account?: string;
   startedAt: string;
   endedAt?: string;
   status: 'running' | 'done' | 'error' | 'cancelled';
+  error?: string;
   userText: string;
   events: TurnEvent[];
 }

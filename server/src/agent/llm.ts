@@ -44,6 +44,7 @@ export interface StreamChatOptions {
   apiKey: string;
   model: string;
   temperature: number;
+  maxTokens?: number;
   messages: LlmMessage[];
   tools?: LlmToolDefinition[];
   signal: AbortSignal;
@@ -61,6 +62,7 @@ async function post(opts: StreamChatOptions, streamUsage: boolean): Promise<Resp
     temperature: opts.temperature,
     stream: true,
   };
+  if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens;
   if (streamUsage) body.stream_options = { include_usage: true };
   if (opts.tools && opts.tools.length > 0) {
     body.tools = opts.tools;

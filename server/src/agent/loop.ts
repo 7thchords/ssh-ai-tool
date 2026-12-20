@@ -3,13 +3,11 @@ import type { AgentEvent, AgentRunInput, ApprovalRequest, AuditRecord } from './
 import type { LlmMessage, StreamResult } from './llm.js';
 import { streamChat } from './llm.js';
 import { buildSystemPrompt } from './prompt.js';
+import { HISTORY_TOOL } from './memory.js';
 import { buildTools, TOOL_NAMES } from './tools.js';
 import { evaluate, type PolicyDecision, type Risk } from '../ssh/policy.js';
+import { SSH_OPERATION_TIMEOUT_MS } from '../ssh/manager.js';
 
-const configuredTimeout = Number(process.env.SSH_AI_RUN_TIMEOUT_MS);
-export const RUN_TIMEOUT_MS =
-  Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 5 * 60_000;
-export const RUN_TIMEOUT_MESSAGE = '单次分析超过 5 分钟，已自动终止';
 const MAX_FILE_BYTES = 200_000;
 
 function truncate(text: string, max = 12_000): string {
@@ -17,20 +15,6 @@ function truncate(text: string, max = 12_000): string {
   const head = text.slice(0, max - 3200);
   const tail = text.slice(-3000);
   return `${head}\n\n... [输出过长，已截断 ${text.length - max} 字符] ...\n\n${tail}`;
-}
-
-function withDeadline<T>(promise: Promise<T>, deadline: number): Promise<T> {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) return Promise.reject(new Error(RUN_TIMEOUT_MESSAGE));
-  let timer: NodeJS.Timeout | undefined;
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(RUN_TIMEOUT_MESSAGE)), remaining);
-    }),
-  ]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
 }
 
 function normalizeToolOutput(output: string): string {
@@ -55,7 +39,7 @@ function formatExec(result: {
     `exit_code: ${result.code ?? 'null'}`,
     `duration_ms: ${result.durationMs}`,
   ];
-  if (result.timedOut) parts.push('timeout: true（命令超时被终止）');
+  if (result.timedOut) parts.push('timeout: true（本条命令超时，SSH 通道已关闭；后台进程状态需核实，请继续分析）');
   if (result.truncated) parts.push('output_truncated: true');
   parts.push(`stdout:\n${result.stdout || '(空)'}`);
   if (result.stderr.trim()) parts.push(`stderr:\n${result.stderr}`);
@@ -80,33 +64,12 @@ function deny(reason: string): PolicyDecision {
 }
 
 export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent> {
-  const { machine, mode, provider, ssh } = input;
+  const { targets, mode, provider, ssh } = input;
   const permission = input.permission ?? 'manual';
-  const tools = buildTools(mode, permission);
-  const systemPrompt = buildSystemPrompt({
-    machine,
-    mode,
-    permission,
-    account: input.account,
-    provider,
-    osPretty: machine.osPretty,
-  });
+  const tools = [...buildTools(mode, permission, targets.map((target) => target.machine.id)), HISTORY_TOOL];
+  const systemPrompt = buildSystemPrompt({ targets, mode, permission, provider });
 
-  const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
-  for (const item of input.history.slice(-40)) {
-    const modeLabel =
-      item.mode === 'rw'
-        ? item.permission === 'full'
-          ? '读写·完全权限'
-          : '读写·手动模式'
-        : item.mode === 'ro'
-          ? '只读'
-          : '';
-    messages.push({
-      role: item.role,
-      content: modeLabel ? `【历史消息 · 当时模式：${modeLabel}】\n${item.content}` : item.content,
-    });
-  }
+  const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }, ...input.history];
   const currentMode =
     mode === 'rw'
       ? permission === 'full'
@@ -126,14 +89,12 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
   });
   messages.push({ role: 'user', content: input.userText });
 
-  const deadline = Date.now() + RUN_TIMEOUT_MS;
   let step = 0;
   const lastToolOutputs = new Map<string, string>();
   let forceFinal = false;
 
   while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
-    if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
     step += 1;
     yield { type: 'step', index: step };
 
@@ -152,7 +113,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
     }
     if (!result) throw new Error('模型没有返回结果');
     if (forceFinal) {
-      yield { type: 'final', content: result.content || '（模型没有返回最终结论）' };
+      yield { type: 'final', content: result.content || '已停止工具调用，模型没有返回进一步结论。可根据已获得的结果继续提问。' };
       return;
     }
     if (!result.toolCalls.length) {
@@ -174,10 +135,38 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
     let madeNoProgress = false;
     for (const call of toolCalls) {
       if (input.signal.aborted) throw new Error('任务已取消');
-      if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
-      const callId = call.id;
+      // Model-generated call ids can repeat across rounds. UI and approvals use a unique local id.
+      const callId = crypto.randomUUID();
       const tool = call.name;
       const args = parseArgs(call.arguments);
+      if (madeNoProgress) {
+        messages.push({ role: 'tool', tool_call_id: call.id, content: '检测到重复执行，已停止后续工具调用。此操作未执行。' });
+        continue;
+      }
+      const observeResult = (signature: string, normalized: string) => {
+        if (lastToolOutputs.get(signature) === normalized) madeNoProgress = true;
+        lastToolOutputs.set(signature, normalized);
+      };
+
+      if (tool === HISTORY_TOOL.function.name) {
+        const command = typeof args.id === 'string' ? args.id : typeof args.query === 'string' ? args.query : '全部历史';
+        yield { type: 'tool_call', id: callId, tool, command, risk: 'L0', action: 'allow' };
+        const output = input.lookupHistory(args);
+        input.onAudit({
+          runId: input.runId, tool, command, risk: 'L0', approved: null,
+          exitCode: 0, durationMs: 0, outputPreview: output.slice(0, 500), output,
+        });
+        yield { type: 'tool_result', id: callId, tool, ok: true, exitCode: 0, output, durationMs: 0 };
+        messages.push({ role: 'tool', tool_call_id: call.id, content: output });
+        // Avoid looping on an identical local lookup.
+        const signature = JSON.stringify([tool, args]);
+        observeResult(signature, output);
+        continue;
+      }
+      const selected = args.machineId === undefined && targets.length === 1 && !input.requireMachineId
+        ? targets[0]
+        : targets.find((item) => item.machine.id === args.machineId);
+      const target = selected?.info;
 
       let command = '';
       let decision: PolicyDecision;
@@ -202,17 +191,25 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         }
       }
 
+      if (!selected) {
+        decision = deny('缺少有效的 machineId 或目标不在本轮清单内。未执行，请核实目标。');
+      }
+
       const displayCommand =
         tool === 'read_file' ? `read_file ${command}` : tool === 'write_file' ? `write_file ${command}` : command;
 
-      const toolSignature =
-        tool === 'write_file'
-          ? `write_file|${command}|${typeof args.content === 'string' ? args.content : ''}`
-          : `${tool}|${displayCommand}`;
+      const toolSignature = JSON.stringify([target?.machineId ?? args.machineId, tool, displayCommand, args.content]);
+      const resultForModel = (output: string, written = false) => {
+        messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ target, output }) });
+        // A policy decision describes authorization, not whether an operation makes progress.
+        // Successful identical file writes may produce distinct backup timestamps.
+        observeResult(toolSignature, written ? '写入成功' : normalizeToolOutput(output));
+      };
 
       const autoApproved = permission === 'full' && decision.action === 'approve';
       yield {
         type: 'tool_call',
+        target,
         id: callId,
         tool,
         command: displayCommand,
@@ -225,9 +222,10 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       let exitCode: number | null = null;
       let durationMs = 0;
 
-      if (decision.action === 'deny') {
+      if (!selected || decision.action === 'deny') {
         output = `策略拒绝：${decision.reason}\n${deniedOutput}`.trim();
         input.onAudit({
+          target,
           runId: input.runId,
           tool,
           command: displayCommand,
@@ -237,14 +235,17 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
           outputPreview: output.slice(0, 500),
           output,
         });
-        yield { type: 'tool_result', id: callId, tool, ok: false, exitCode: null, output, durationMs: 0 };
-        messages.push({ role: 'tool', tool_call_id: callId, content: output });
+        if (!selected) forceFinal = true;
+        yield { type: 'tool_result', target, id: callId, tool, ok: false, exitCode: null, output, durationMs: 0 };
+        resultForModel(output);
         continue;
       }
 
       if (decision.action === 'approve' && !autoApproved) {
         const approval: ApprovalRequest = {
           id: crypto.randomUUID(),
+          callId,
+          target: selected.info,
           tool,
           command: displayCommand,
           risk: decision.risk,
@@ -256,6 +257,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         if (!approved) {
           output = '用户拒绝了该操作。不要重复尝试，向用户说明你原本打算做什么。';
           input.onAudit({
+            target,
             runId: input.runId,
             tool,
             command: displayCommand,
@@ -265,36 +267,24 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
             outputPreview: output,
             output,
           });
-          yield { type: 'tool_result', id: callId, tool, ok: false, exitCode: null, output, durationMs: 0 };
-          messages.push({ role: 'tool', tool_call_id: callId, content: output });
+          yield { type: 'tool_result', target, id: callId, tool, ok: false, exitCode: null, output, durationMs: 0 };
+          resultForModel(output);
           continue;
         }
       }
 
       const started = Date.now();
       try {
+        if (input.signal.aborted) throw new Error('任务已取消');
+        const { machine } = selected;
+        const { credential, secret } = selected.resolve();
         if (tool === 'ssh_run') {
-          const remainingMs = Math.max(1, deadline - Date.now());
-          if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
-          const execResult = await withDeadline(
-            ssh.run(
-              machine,
-              mode,
-              input.credential,
-              input.secret,
-              command,
-              Math.min(60_000, remainingMs),
-            ),
-            deadline,
-          );
+          const execResult = await ssh.run(machine, mode, credential, secret, command, SSH_OPERATION_TIMEOUT_MS, input.signal);
           output = formatExec(execResult);
-          exitCode = execResult.code;
+          exitCode = execResult.timedOut ? null : execResult.code;
           durationMs = execResult.durationMs;
         } else if (tool === 'read_file') {
-          const content = await withDeadline(
-            ssh.readFile(machine, mode, input.credential, input.secret, command, 20_000),
-            deadline,
-          );
+          const content = await ssh.readFile(machine, mode, credential, secret, command, 20_000, input.signal);
           output = truncate(content);
           exitCode = 0;
           durationMs = Date.now() - started;
@@ -304,22 +294,18 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
           if (content.length > MAX_FILE_BYTES) throw new Error('文件内容超过 200KB 限制');
           const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
           const backup = `${command}.ai-bak-${stamp}`;
-          const remainingMs = Math.max(1, deadline - Date.now());
-          if (Date.now() >= deadline) throw new Error(RUN_TIMEOUT_MESSAGE);
-          await ssh
-            .run(
-              machine,
-              mode,
-              input.credential,
-              input.secret,
-              `if [ -e ${shellQuote(command)} ]; then cp -a ${shellQuote(command)} ${shellQuote(backup)}; fi`,
-              Math.min(30_000, remainingMs),
-            )
-            .catch(() => undefined);
-          await withDeadline(
-            ssh.writeFile(machine, mode, input.credential, input.secret, command, content),
-            deadline,
-          );
+          const backupResult = await ssh.run(
+            machine, mode, credential, secret,
+            `if [ -e ${shellQuote(command)} ]; then cp -a ${shellQuote(command)} ${shellQuote(backup)}; fi`,
+            SSH_OPERATION_TIMEOUT_MS, input.signal,
+          ).catch((error) => {
+            if (input.signal.aborted) throw error;
+            return undefined;
+          });
+          if (backupResult?.timedOut) throw new Error('备份命令超时，未继续写入文件');
+          if (input.signal.aborted) throw new Error('任务已停止');
+          selected.resolve();
+          await ssh.writeFile(machine, mode, credential, secret, command, content, input.signal);
           output = `已写入 ${command}（如原文件存在，备份在 ${backup}）`;
           exitCode = 0;
           durationMs = Date.now() - started;
@@ -331,6 +317,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       }
 
       input.onAudit({
+        target,
         runId: input.runId,
         tool,
         command: displayCommand,
@@ -342,7 +329,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         output,
       });
       yield {
-        type: 'tool_result',
+        type: 'tool_result', target,
         id: callId,
         tool,
         ok: exitCode === 0,
@@ -350,14 +337,8 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         output,
         durationMs,
       };
-      messages.push({ role: 'tool', tool_call_id: callId, content: output });
-
-      if (decision.action === 'allow' && tool !== 'write_file') {
-        const normalized = normalizeToolOutput(output);
-        const previous = lastToolOutputs.get(toolSignature);
-        if (previous !== undefined && previous === normalized) madeNoProgress = true;
-        lastToolOutputs.set(toolSignature, normalized);
-      }
+      resultForModel(output, tool === 'write_file' && exitCode === 0);
+      if (input.signal.aborted) throw new Error('任务已取消');
     }
 
     if (madeNoProgress) {

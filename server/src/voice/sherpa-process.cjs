@@ -12,7 +12,7 @@ process.on('message', (message) => {
   try {
     let text = '';
     switch (message.type) {
-      case 'start':
+      case 'load':
         recognizer = new sherpa.OnlineRecognizer({
           featConfig: { sampleRate: 16000, featureDim: 80 },
           modelConfig: {
@@ -24,7 +24,14 @@ process.on('message', (message) => {
           },
           enableEndpoint: false,
         });
+        stream = undefined;
+        break;
+      case 'start':
+        if (!recognizer) throw new Error('本地语音模型尚未加载');
         stream = recognizer.createStream();
+        break;
+      case 'reset':
+        stream = undefined;
         break;
       case 'audio': {
         const pcm = Buffer.from(message.pcm);
@@ -38,6 +45,7 @@ process.on('message', (message) => {
         stream.acceptWaveform({ samples: new Float32Array(16000 * 1.5), sampleRate: 16000 });
         stream.inputFinished();
         text = decode();
+        stream = undefined;
         break;
       default:
         throw new Error('Unknown speech operation');

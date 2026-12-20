@@ -1,5 +1,5 @@
 import type { Mode } from '../types.js';
-import path from 'node:path';
+import { commandName, isReadOnlyCommand, isSimpleReadCommand } from './read-command.js';
 
 export type Risk = 'L0' | 'L1' | 'L2' | 'L3';
 
@@ -26,12 +26,6 @@ const READ_ONLY_HEADS = new Set([
   'systemd-analyze', 'hostnamectl', 'timedatectl', 'localectl',
   'vmstat', 'iostat', 'mpstat', 'sar', 'pidstat', 'nproc', 'lscpu', 'lsmem',
   'lsusb', 'lspci', 'nginx', 'httpd', 'apachectl', 'crontab',
-]);
-
-const RW_READ_ONLY_HEADS = new Set([
-  ...READ_ONLY_HEADS,
-  'echo', 'printf', 'sleep', 'true', 'false', 'test', '[', '[[',
-  'awk', 'sed', 'curl', 'wget', 'bc', 'expr', 'seq',
 ]);
 
 const FOLLOW_FLAGS = new Set(['-f', '-F', '--follow', '--follow=name']);
@@ -363,6 +357,8 @@ export function evaluateReadOnly(command: string): PolicyDecision {
 interface ShellToken {
   type: 'word' | 'op';
   value: string;
+  expansion?: boolean;
+  glob?: boolean;
 }
 
 function findCommandSubEnd(command: string, start: number): number {
@@ -415,17 +411,29 @@ function lexShell(command: string): ShellToken[] | null {
   const tokens: ShellToken[] = [];
   let word = '';
   let active = false;
+  let expansion = false;
+  let glob = false;
   let i = 0;
   const pushWord = () => {
     if (active) {
-      tokens.push({ type: 'word', value: word });
+      tokens.push({ type: 'word', value: word, expansion, glob });
       word = '';
       active = false;
+      expansion = false;
+      glob = false;
     }
   };
 
   while (i < command.length) {
     const ch = command[i];
+    // A newline separates commands in a remote shell; it is not just whitespace.
+    if (ch === '\n') {
+      pushWord();
+      tokens.push({ type: 'op', value: ';' });
+      i++;
+      continue;
+    }
+    if (ch === '\r') return null;
     if (/\s/.test(ch)) {
       pushWord();
       i += 1;
@@ -448,10 +456,18 @@ function lexShell(command: string): ShellToken[] | null {
       i += 1;
       while (i < command.length && command[i] !== '"') {
         if (command[i] === '\\' && i + 1 < command.length) {
-          word += command[i + 1];
-          i += 2;
+          const next = command[i + 1];
+          if (next === '\n' || next === '\r') return null;
+          if (['$', '`', '"', '\\'].includes(next)) {
+            word += next;
+            i += 2;
+            continue;
+          }
+          word += '\\';
+          i++;
           continue;
         }
+        if (command[i] === '$' || command[i] === '`') expansion = true;
         if (command[i] === '$' && command[i + 1] === '(') {
           const end = findCommandSubEnd(command, i);
           if (end < 0) return null;
@@ -466,13 +482,14 @@ function lexShell(command: string): ShellToken[] | null {
       continue;
     }
     if (ch === '\\') {
-      if (i + 1 >= command.length) return null;
+      if (i + 1 >= command.length || command[i + 1] === '\n' || command[i + 1] === '\r') return null;
       active = true;
       word += command[i + 1];
       i += 2;
       continue;
     }
     if (ch === '$' && command[i + 1] === '(') {
+      expansion = true;
       const end = findCommandSubEnd(command, i);
       if (end < 0) return null;
       active = true;
@@ -481,6 +498,7 @@ function lexShell(command: string): ShellToken[] | null {
       continue;
     }
     if (ch === '`') {
+      expansion = true;
       const end = findBacktickEnd(command, i);
       if (end < 0) return null;
       active = true;
@@ -574,6 +592,8 @@ function lexShell(command: string): ShellToken[] | null {
       continue;
     }
     if (ch === '(' || ch === ')' || ch === '{' || ch === '}') return null;
+    if (ch === '$' || ch === '~') expansion = true;
+    if (ch === '*' || ch === '?' || ch === '[') glob = true;
     active = true;
     word += ch;
     i += 1;
@@ -607,13 +627,8 @@ function isReadOnlyWordWithSubstitutions(word: string, depth: number): boolean {
   return true;
 }
 
-function isSafeOutputTarget(target: string): boolean {
-  const clean = target.replace(/^['"]|['"]$/g, '');
-  if (clean === '/dev/null' || clean === '/dev/stdout' || clean === '/dev/stderr') return true;
-  if (clean.startsWith('/dev/fd/') || clean.startsWith('/proc/self/fd/')) return true;
-  if (!clean.startsWith('/') || clean.includes('/../') || clean.endsWith('/..')) return false;
-  const normalized = path.posix.normalize(clean);
-  return normalized.startsWith('/tmp/') || normalized.startsWith('/var/tmp/');
+function isSafeOutputTarget(target: ShellToken): boolean {
+  return !target.expansion && !target.glob && ['/dev/null', '/dev/stdout', '/dev/stderr'].includes(target.value);
 }
 
 function classifySimpleTokens(tokens: ShellToken[], depth: number): boolean {
@@ -621,10 +636,12 @@ function classifySimpleTokens(tokens: ShellToken[], depth: number): boolean {
     if (token.type === 'word' && !isReadOnlyWordWithSubstitutions(token.value, depth)) return false;
   }
 
+  const commandWords: ShellToken[] = [];
   const commandTokens: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (token.type === 'word') {
+      commandWords.push(token);
       commandTokens.push(token.value);
       continue;
     }
@@ -638,23 +655,28 @@ function classifySimpleTokens(tokens: ShellToken[], depth: number): boolean {
     if (token.value === '<<' || token.value === '<<<') return false;
     if (token.value.endsWith('>')) {
       const target = tokens[i + 1];
-      if (!target || target.type !== 'word' || !isSafeOutputTarget(target.value)) return false;
+      if (!target || target.type !== 'word' || !isSafeOutputTarget(target)) return false;
       i += 1;
       continue;
     }
     return false;
   }
-  if (commandTokens.length === 0) return true;
+  if (commandTokens.length === 0) return false;
+  const consume = (count: number) => {
+    if (commandWords.slice(0, count).some((word) => word.expansion || word.glob)) return false;
+    commandWords.splice(0, count);
+    commandTokens.splice(0, count);
+    return true;
+  };
 
   while (commandTokens.length > 0) {
-    const head = commandTokens[0];
+    if (commandWords[0].expansion || commandWords[0].glob) return false;
+    const head = commandName(commandTokens[0]);
     if (head === 'sudo') {
       let index = 1;
-      let nonInteractive = false;
       while (index < commandTokens.length && commandTokens[index].startsWith('-')) {
         const flag = commandTokens[index];
         if (flag === '-n' || flag === '--non-interactive') {
-          nonInteractive = true;
           index += 1;
           continue;
         }
@@ -664,8 +686,7 @@ function classifySimpleTokens(tokens: ShellToken[], depth: number): boolean {
         }
         return false;
       }
-      if (!nonInteractive || index >= commandTokens.length) return false;
-      commandTokens.splice(0, index);
+      if (index >= commandTokens.length || !consume(index)) return false;
       continue;
     }
     if (head === 'timeout') {
@@ -693,50 +714,33 @@ function classifySimpleTokens(tokens: ShellToken[], depth: number): boolean {
       if (!/^\d+(?:\.\d+)?[smhd]?$/.test(commandTokens[index])) return false;
       index += 1;
       if (index >= commandTokens.length) return false;
-      commandTokens.splice(0, index);
+      if (!consume(index)) return false;
       continue;
     }
-    if (head === 'env') {
-      let index = 1;
-      while (index < commandTokens.length) {
-        const flag = commandTokens[index];
-        if (['-i', '--ignore-environment', '-0', '--null'].includes(flag)) {
-          index += 1;
-          continue;
-        }
-        if (flag === '-u' || flag === '--unset') {
-          index += 2;
-          continue;
-        }
-        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(flag)) {
-          index += 1;
-          continue;
-        }
-        break;
-      }
-      if (index >= commandTokens.length) return true;
-      commandTokens.splice(0, index);
-      continue;
-    }
+    // Environment changes can redirect a privileged command to another program.
+    if (head === 'env') return false;
     if (head === 'nice') {
       let index = 1;
       if (commandTokens[index] === '-n') index += 2;
       else if (commandTokens[index]?.startsWith('--adjustment=') || /^-\d+$/.test(commandTokens[index] ?? '')) index += 1;
       if (index >= commandTokens.length) return false;
-      commandTokens.splice(0, index);
+      if (!consume(index)) return false;
       continue;
     }
-    if (head === 'bash' || head === 'sh') {
-      const cIndex = commandTokens.findIndex(
-        (token, index) => index > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(token),
-      );
-      if (cIndex < 0 || !commandTokens[cIndex + 1]) return false;
-      return isReadOnlyRwScript(commandTokens[cIndex + 1], depth + 1);
-    }
+    if (head === 'bash' || head === 'sh') return false;
     break;
   }
   if (commandTokens.length === 0) return false;
-  return validateReadOnlySegment(commandTokens, RW_READ_ONLY_HEADS) === null;
+  const head = commandName(commandTokens[0]);
+  const textOnly = isSimpleReadCommand(head);
+  for (const word of commandWords.slice(1)) {
+    // Dynamic arguments can become extra flags or subcommands. For display-only
+    // commands, statically checked substitutions and simple expansion are safe.
+    if (word.expansion && !textOnly) return false;
+    if (word.glob && !textOnly && !/^(?:\/|\.\/)/.test(word.value)) return false;
+  }
+  commandTokens[0] = head;
+  return isReadOnlyCommand(commandTokens);
 }
 
 function classifyScriptTokens(input: ShellToken[], depth: number): boolean {
@@ -815,7 +819,7 @@ export function evaluateReadWrite(command: string): PolicyDecision {
   if (isReadOnlyRwScript(trimmed)) {
     return { action: 'allow', risk: 'L0', reason: '只读命令' };
   }
-  return { action: 'approve', risk: 'L2', reason: '写操作需要确认' };
+  return { action: 'approve', risk: 'L2', reason: '写入、执行或无法确认只读的操作需要确认' };
 }
 
 export function evaluate(command: string, mode: Mode): PolicyDecision {
