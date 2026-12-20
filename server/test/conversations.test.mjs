@@ -10,7 +10,10 @@ const executions = [];
 let plan;
 let schemas;
 let summaryCalls = 0;
+let summaryFailures = 0;
 let failSummary = false;
+let summaryGate;
+const summaryInputs = [];
 let loopRequests = 0;
 let simulateLoop = false;
 let simulateTimeout = false;
@@ -23,7 +26,11 @@ const model = createServer(async (req, res) => {
   const { messages, tools } = JSON.parse(body);
   if (messages[0].content.includes('维护运维会话记忆')) {
     summaryCalls++;
+    summaryInputs.push(JSON.parse(messages[1].content));
+    if (summaryGate) await summaryGate;
+    if (res.destroyed) return;
     if (failSummary) {
+      summaryFailures++;
       res.writeHead(500).end('mock summarization failed');
     } else {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -74,6 +81,16 @@ const ctx = {
     close() {},
   },
 };
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(predicate, message) {
+  for (let i = 0; i < 200; i++) {
+    if (predicate()) return;
+    await wait(15);
+  }
+  assert.fail(message);
+}
 
 async function request(method, url, payload, status = 200) {
   const response = await app.inject({ method, url, payload });
@@ -236,24 +253,89 @@ try {
   executions.length = 0;
   failSummary = true;
   await request('POST', '/api/chat', historyRequest);
+  await waitFor(() => summaryFailures > 0, 'background summary failure was not recorded');
   assert.equal(shortSession.memory, undefined);
   assert.match(JSON.stringify(prompts.at(-1)), /部分旧记录尚未压缩/);
   assert.equal(executions.length, 0);
+
+  // A delayed background request must never hold up a foreground response.
   failSummary = false;
-  await request('POST', '/api/chat', historyRequest);
-  assert.ok(shortSession.memory.summary.includes('早期记忆'));
+  let releaseSummary;
+  summaryGate = new Promise((resolve) => { releaseSummary = resolve; });
+  try {
+    const callsBefore = summaryCalls;
+    await Promise.race([
+      request('POST', '/api/chat', historyRequest),
+      wait(2000).then(() => assert.fail('foreground turn waited for a background summary')),
+    ]);
+    await waitFor(() => summaryCalls > callsBefore, 'background compaction did not start');
+    assert.equal(shortSession.memory, undefined);
+    assert.match(JSON.stringify(prompts.at(-1)), /部分旧记录尚未压缩/);
+
+    const callsWhileHeld = summaryCalls;
+    await request('GET', '/api/sessions/' + shortId);
+    await request('GET', '/api/sessions/' + shortId);
+    await wait(40);
+    assert.equal(summaryCalls, callsWhileHeld, 'opening the session started duplicate jobs');
+
+    await Promise.race([
+      request('POST', '/api/chat', historyRequest),
+      wait(2000).then(() => assert.fail('next turn waited for a pending summary')),
+    ]);
+    await waitFor(() => summaryCalls > callsWhileHeld, 'summary did not resume after the next turn');
+    assert.equal(summaryCalls, callsWhileHeld + 1);
+    assert.equal(shortSession.memory, undefined);
+  } finally {
+    summaryGate = undefined;
+    releaseSummary();
+  }
+
+  await waitFor(() => shortSession.memory?.summary.includes('早期记忆'), 'summary was not saved');
+  await wait(80);
   assert.ok(summaryCalls > 1);
   const savedSummaryCalls = summaryCalls;
   const savedCursor = shortSession.memory.throughId;
+  const savedSummary = shortSession.memory.summary;
+  await request('POST', '/api/chat', historyRequest);
   assert.match(JSON.stringify(prompts.at(-1)), /早期记忆/);
   const lookupResults = prompts.at(-1).filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content));
   assert.ok(lookupResults[0].records.some((record) => record.snippet.includes('oldest-user-detail-9341')));
   assert.match(lookupResults[1].text, /large-record-0/);
   assert.equal(lookupResults[2].total, 0);
-  await request('POST', '/api/chat', historyRequest);
+  await wait(40);
   assert.equal(summaryCalls, savedSummaryCalls);
   assert.equal(shortSession.memory.throughId, savedCursor);
   assert.ok(db.messages.some((m) => m.id === 'long-0'));
+
+  // New long content should merge with the saved checkpoint rather than resummarizing old records.
+  plan = [];
+  await request('POST', '/api/chat', { ...short, sessionId: shortId, message: 'new-long-content-' + 'b'.repeat(42000) });
+  await waitFor(() => shortSession.memory.throughId !== savedCursor, 'incremental checkpoint was not saved');
+  assert.equal(summaryInputs[savedSummaryCalls].previous, savedSummary);
+  assert.ok(summaryInputs[savedSummaryCalls].records.every((record) => !record.content.includes('message:long-0')));
+  assert.ok(db.messages.some((m) => m.id === 'long-0'));
+
+  // Reopening a saved session can resume an unfinished job, and deletion stops that job.
+  await wait(80);
+  const lastMemory = shortSession.memory;
+  db.messages.push({
+    id: 'uncompacted-later', sessionId: shortId, mode: 'ro', role: 'user',
+    createdAt: new Date().toISOString(), content: 'c'.repeat(42000),
+  });
+  const callsBeforeDelete = summaryCalls;
+  let releaseDeletedSummary;
+  summaryGate = new Promise((resolve) => { releaseDeletedSummary = resolve; });
+  try {
+    await request('GET', '/api/sessions/' + shortId);
+    await waitFor(() => summaryCalls > callsBeforeDelete, 'saved conversation did not resume compaction');
+    await request('DELETE', '/api/sessions/' + shortId);
+  } finally {
+    summaryGate = undefined;
+    releaseDeletedSummary();
+  }
+  await wait(40);
+  assert.equal(shortSession.memory, lastMemory);
+  assert.ok(!db.sessions.includes(shortSession));
 
   // Retrieve a saved command from a machine that is no longer in the selection.
   const removedCommand = history.turns[0].events.find((event) => event.type === 'tool' && event.target?.machineId === b.id);

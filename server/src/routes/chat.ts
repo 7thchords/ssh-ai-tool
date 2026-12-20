@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
+import { setImmediate as waitForImmediate } from 'node:timers/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { AppContext } from '../context.js';
 import { now, resolveAccount, secretKeyForProvider } from '../context.js';
-import { conversationHistory, lookupHistory, prepareHistory } from '../agent/memory.js';
+import { compactHistory, conversationHistory, lookupHistory, prepareHistory } from '../agent/memory.js';
 import { runAgent } from '../agent/loop.js';
 import type { AgentTarget, ApprovalRequest } from '../agent/types.js';
 import type { ChatMessage, Machine, Mode, PermissionMode, RunRecord, Session, Turn } from '../types.js';
@@ -69,6 +70,47 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
   const running = (sessionId: string) =>
     ctx.store.data.runs.some((run) => run.sessionId === sessionId && activeRuns.has(run.id));
 
+  const historyFor = (sessionId: string) => conversationHistory(
+    ctx.store.data.messages.filter((item) => item.sessionId === sessionId),
+    ctx.store.data.turns.filter((item) => item.sessionId === sessionId),
+  );
+
+  const historyJobs = new Map<string, { controller: AbortController; task: Promise<void> }>();
+  let closing = false;
+
+  const cancelHistory = (sessionId: string) => {
+    const job = historyJobs.get(sessionId);
+    if (!job) return;
+    historyJobs.delete(sessionId);
+    job.controller.abort();
+  };
+
+  const scheduleHistory = (session: Session) => {
+    if (closing || running(session.id) || historyJobs.has(session.id)) return;
+    const controller = new AbortController();
+    const task = waitForImmediate().then(async () => {
+      if (controller.signal.aborted || running(session.id)) return;
+      const provider = ctx.store.data.providers.find((item) => item.id === session.providerId);
+      if (!provider) return;
+      const apiKey = ctx.secrets.get(secretKeyForProvider(provider.id)) ?? '';
+      if (!apiKey && provider.kind === 'deepseek') return;
+      await compactHistory(session, historyFor(session.id), structuredClone(provider), apiKey, controller.signal, () => ctx.store.save());
+    }).catch(() => {
+      if (!controller.signal.aborted) app.log.warn({ sessionId: session.id }, 'Background conversation summary failed; will retry on a later turn');
+    }).finally(() => {
+      if (historyJobs.get(session.id)?.controller === controller) historyJobs.delete(session.id);
+    });
+    historyJobs.set(session.id, { controller, task });
+  };
+
+  app.addHook('onClose', async () => {
+    closing = true;
+    const jobs = [...historyJobs.values()];
+    historyJobs.clear();
+    for (const job of jobs) job.controller.abort();
+    await Promise.all(jobs.map((job) => job.task));
+  });
+
   app.get('/api/sessions', async () =>
     ctx.store.data.sessions.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
   );
@@ -80,6 +122,8 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const turns = ctx.store.data.turns
       .filter((turn) => turn.sessionId === id)
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    // Opening a saved conversation also resumes unfinished background compaction.
+    scheduleHistory(session);
     return { session, turns };
   });
 
@@ -117,6 +161,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const db = ctx.store.data;
     if (!db.sessions.some((session) => session.id === id)) return reply.code(404).send({ error: '对话不存在' });
     if (running(id)) return reply.code(409).send({ error: '请先停止当前任务' });
+    cancelHistory(id);
     // Command audit records have an independent lifetime.
     db.sessions = db.sessions.filter((s) => s.id !== id);
     db.messages = db.messages.filter((m) => m.sessionId !== id);
@@ -216,12 +261,10 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     session.providerId = provider.id;
     session.updatedAt = now();
 
+    // Give a new foreground turn priority over any in-progress background summary.
+    cancelHistory(session.id);
     // Only the selected conversation contributes context, even on the same machine.
-    const sessionId = session.id;
-    const historyEntries = conversationHistory(
-      ctx.store.data.messages.filter((item) => item.sessionId === sessionId),
-      ctx.store.data.turns.filter((item) => item.sessionId === sessionId),
-    );
+    const historyEntries = historyFor(session.id);
 
     const userMessage: ChatMessage = {
       id: crypto.randomUUID(),
@@ -299,10 +342,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
 
     let finalText = '';
     try {
-      const context = await prepareHistory(session, historyEntries, provider, apiKey, controller.signal, () => ctx.store.save());
-      if (context.incomplete) {
-        sseSend(reply, 'history_notice', { message: '部分早期历史尚未完成摘要，仍可通过历史查询工具读取。' });
-      }
+      const context = prepareHistory(session, historyEntries);
       for await (const event of runAgent({
         runId: run.id,
         targets,
@@ -405,6 +445,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       activeRuns.delete(run.id);
       sseSend(reply, 'done', { type: 'done', runId: run.id, status: run.status });
       if (!reply.raw.writableEnded) reply.raw.end();
+      if (run.status === 'done') scheduleHistory(session);
     }
   });
 }

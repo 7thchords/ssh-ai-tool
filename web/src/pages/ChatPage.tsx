@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MachinePicker } from '../components/MachinePicker';
 import { ConversationList } from '../components/ConversationList';
@@ -431,6 +431,7 @@ export default function ChatPage({
   const [input, setInput] = useState('');
   const voice = useVoiceInput();
   const [busy, setBusy] = useState(false);
+  const [awaitingModel, setAwaitingModel] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [runId, setRunId] = useState<string | undefined>();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -537,7 +538,7 @@ export default function ChatPage({
     if (!autoScrollRef.current) return;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [items, busy, active]);
+  }, [items, busy, active, awaitingModel]);
 
   const rememberDraft = () => {
     if (!sessionId) return;
@@ -638,7 +639,11 @@ export default function ChatPage({
           );
         });
         break;
+      case 'step':
+        setAwaitingModel(true);
+        break;
       case 'token': {
+        setAwaitingModel(false);
         let id = assistantIdRef.current;
         if (!id) {
           id = uid();
@@ -666,6 +671,7 @@ export default function ChatPage({
         break;
       }
       case 'tool_call': {
+        setAwaitingModel(false);
         assistantIdRef.current = null;
         setItems((prev) => {
           const settled = prev.map((item) =>
@@ -727,6 +733,7 @@ export default function ChatPage({
         );
         break;
       case 'final':
+        setAwaitingModel(false);
         assistantIdRef.current = null;
         setItems((prev) => {
           const streaming = prev.find((item) => item.kind === 'assistant' && item.streaming);
@@ -750,6 +757,7 @@ export default function ChatPage({
         });
         break;
       case 'error':
+        setAwaitingModel(false);
         assistantIdRef.current = null;
         setItems((prev) => [
           ...prev.map((item) => {
@@ -811,6 +819,7 @@ export default function ChatPage({
     setConfirmOpen(false);
     setInput('');
     setBusy(true);
+    setAwaitingModel(true);
     setError('');
     assistantIdRef.current = null;
     runIdRef.current = null;
@@ -918,7 +927,7 @@ export default function ChatPage({
     }
   };
 
-  const decideApproval = async (approvalId: string, approved: boolean) => {
+  const decideApproval = useCallback(async (approvalId: string, approved: boolean) => {
     setItems((prev) =>
       prev.map((item) => {
         if (item.kind === 'tool' && item.approval && item.approval.id === approvalId) {
@@ -931,16 +940,25 @@ export default function ChatPage({
       method: 'POST',
       body: JSON.stringify({ approved }),
     }).catch((err) => setError(err instanceof Error ? err.message : String(err)));
-  };
+  }, []);
 
-  const toggleTurn = (runId: string) => {
+  const toggleTurn = useCallback((runId: string) => {
     const target = selectableTurns.find((turn) => turn.id === runId);
     if (!target) return;
     const result = toggleTurnSelection(selected, selectableTurns, target);
     if (result.error) setError(result.error);
     else setError('');
     setSelected(result.selected);
-  };
+  }, [selected, selectableTurns]);
+
+  const conversationNodes = useMemo(() => {
+    if (loading) return null;
+    return renderConversation(items, decideApproval, showIssues ? {
+      selected: selectedSet,
+      selectable: selectableIds,
+      onToggle: toggleTurn,
+    } : undefined);
+  }, [loading, items, decideApproval, showIssues, selectedSet, selectableIds, toggleTurn]);
 
   const summarizeSelection = async () => {
     const ids = orderedSelectedIds(selected, selectableTurns);
@@ -1126,11 +1144,13 @@ export default function ChatPage({
           </div>
         ) : null}
 
-        {!loading && renderConversation(items, decideApproval, showIssues ? {
-          selected: selectedSet,
-          selectable: selectableIds,
-          onToggle: toggleTurn,
-        } : undefined)}
+        {conversationNodes}
+        {busy && awaitingModel && (
+          <div className="msg-meta" role="status">
+            <span className="streaming-dot" aria-hidden="true" />
+            <span>正在思考…</span>
+          </div>
+        )}
       </div>
 
       {showIssues && selected.length > 0 ? (
