@@ -19,6 +19,8 @@ export interface Machine {
   port: number;
   credentialRoId?: string;
   credentialRwId?: string;
+  credentialSshId?: string;
+  sshAccount?: string | null;
   osFamily: string;
   osPretty?: string;
   hostFingerprint?: string;

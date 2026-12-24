@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import ssh2 from 'ssh2';
+import { once } from 'node:events';
+import { WebSocket } from 'ws';
+import { registerTerminal } from '../dist/routes/terminal.js';
 import Fastify from 'fastify';
 import { registerMachineRoutes } from '../dist/routes/machines.js';
 import { SshManager, SSH_OPERATION_TIMEOUT_MS } from '../dist/ssh/manager.js';
@@ -30,6 +33,12 @@ const server = new ssh2.Server({ hostKeys: [privateKey] }, (client) => {
   client.on('ready', () => {
     client.on('session', (accept) => {
       const session = accept();
+      session.on('pty', (acceptPty) => acceptPty());
+      session.on('shell', (acceptShell) => {
+        const stream = acceptShell();
+        stream.on('error', () => undefined);
+        stream.on('data', (data) => stream.write(data));
+      });
       session.on('exec', (acceptExec, _reject, info) => {
         const stream = acceptExec();
         stream.on('error', () => undefined);
@@ -142,6 +151,52 @@ try {
     rejectAuth = false;
     probeManager.closeAll();
     await probeApp.close();
+  }
+
+  const app = Fastify();
+  const target = { ...machine, credentialRoId: credential.id, hostFingerprint: undefined };
+  registerTerminal(app, {
+    store: { data: { machines: [target], credentials: [credential] }, save() {} },
+    secrets: { get: () => 'test' },
+  });
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  const endpoint = origin.replace('http:', 'ws:') + '/api/terminal';
+  const next = (ws, event) => once(ws, event, { signal: AbortSignal.timeout(5000) });
+  const open = async (overrides = {}) => {
+    const ws = new WebSocket(endpoint, { origin });
+    await next(ws, 'open');
+    const response = next(ws, 'message');
+    ws.send(JSON.stringify({
+      type: 'open', cols: 100, rows: 30, machineId: target.id, host: target.host,
+      port: target.port, credentialId: credential.id, account: credential.username, ...overrides,
+    }));
+    return [ws, JSON.parse((await response)[0].toString())];
+  };
+  try {
+    const blocked = new WebSocket(endpoint, { origin: 'https://example.invalid' });
+    await assert.rejects(next(blocked, 'open'), /hang up|reset/i);
+    const baseline = connections;
+    assert.match((await open())[1].message, /配置 SSH 连接账号/);
+    target.credentialSshId = credential.id;
+    assert.match((await open({ account: 'different' }))[1].message, /已变更/);
+    assert.equal(connections, baseline, 'no SSH attempt without a matching explicit account');
+    const [first, ready] = await open();
+    assert.equal(ready.type, 'ready');
+    assert.match(target.hostFingerprint, /^SHA256:/);
+    const [second, duplicate] = await open();
+    assert.equal(duplicate.type, 'ready');
+    assert.equal(connections, baseline + 2);
+    first.close();
+    await next(first, 'close');
+    const echo = next(second, 'message');
+    second.send(Buffer.from('hello'));
+    assert.equal((await echo)[0].toString(), 'hello');
+    target.hostFingerprint = 'SHA256:changed';
+    assert.match((await open())[1].message, /指纹不匹配/);
+    assert.equal(target.hostFingerprint, 'SHA256:changed');
+    console.log('OK: terminal origin, explicit account, host fingerprint, independent PTYs and input');
+  } finally {
+    await app.close();
   }
 } finally {
   manager.closeAll();

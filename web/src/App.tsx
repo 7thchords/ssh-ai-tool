@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { readTheme, saveTheme, type Theme } from './theme';
 import ChatPage from './pages/ChatPage';
 import CredentialsPage from './pages/CredentialsPage';
@@ -8,10 +8,12 @@ import RecordsPage from './pages/RecordsPage';
 import SettingsPage from './pages/SettingsPage';
 import VoiceSettingsPage from './pages/VoiceSettingsPage';
 
+const TerminalPage = lazy(() => import('./pages/TerminalPage'));
+
 // Keep the previous summary workflow available for a future release.
 const showIssues = false;
 
-type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'voice' | 'issues' | 'records';
+type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'voice' | 'ssh' | 'issues' | 'records';
 
 const NAV: Array<{ id: View; label: string; icon: React.ReactNode }> = [
   { id: 'machines', label: '机器', icon: '▤' },
@@ -29,11 +31,22 @@ const NAV: Array<{ id: View; label: string; icon: React.ReactNode }> = [
       </svg>
     ),
   },
+  {
+    id: 'ssh', label: 'SSH 连接',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ verticalAlign: 'middle' }}>
+        <rect x="2" y="4" width="20" height="16" rx="3" />
+        <path d="m6 9 3 3-3 3m6 0h5" />
+      </svg>
+    ),
+  },
 ];
 
 export default function App() {
   const [sidebar, setSidebar] = useState<HTMLDivElement | null>(null);
   const [view, setView] = useState<View>('chat');
+  const [terminalOpened, setTerminalOpened] = useState(false);
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [themeError, setThemeError] = useState('');
   const [issueFocusId, setIssueFocusId] = useState<string | null>(null);
@@ -54,6 +67,7 @@ export default function App() {
   };
 
   const navigate = (next: View) => {
+    if (next === 'ssh') setTerminalOpened(true);
     setView(next);
     if (next !== 'issues') setIssueFocusId(null);
     if (next !== 'records') setRecordsFocus(null);
@@ -82,8 +96,7 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark">›_</span>
           <div>
-            <div className="brand-name">SSH AI</div>
-            <div className="brand-sub">受控运维助手</div>
+            <div className="brand-name">SSH AI运维平台</div>
           </div>
         </div>
 
@@ -152,6 +165,13 @@ export default function App() {
         <div className={`view-slot ${view === 'chat' ? '' : 'hidden'}`}>
           <ChatPage sidebar={sidebar} showIssues={showIssues} active={view === 'chat'} onNavigate={navigate} onOpenIssue={openIssue} />
         </div>
+        {terminalOpened && (
+          <div className={`view-slot ${view === 'ssh' ? '' : 'hidden'}`}>
+            <Suspense fallback={<div className="page muted">正在加载终端…</div>}>
+              <TerminalPage active={view === 'ssh'} onManage={() => navigate('machines')} />
+            </Suspense>
+          </div>
+        )}
         {view === 'machines' && <MachinesPage />}
         {view === 'credentials' && <CredentialsPage />}
         {view === 'settings' && <SettingsPage />}

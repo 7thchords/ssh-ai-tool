@@ -1,6 +1,6 @@
-# SSH AI · 受控运维助手
+# SSH AI运维平台
 
-选一台服务器，选只读、手动模式或完全权限，然后用自然语言让它诊断或修改。所有 SSH 操作都由后端执行，AI 只负责提议；手动模式下写操作需要你逐条确认。
+选择一台或多台服务器，用自然语言让 AI 诊断问题、执行运维任务，也可以直接打开独立的 SSH 终端。
 
 - 桌面端：Electron（内嵌 Fastify，只监听 `127.0.0.1`）
 - 前端：React + TypeScript + Vite
@@ -12,14 +12,22 @@
 - 权限模式：只读 / 手动模式 / 完全权限。手动模式下读取类命令自动执行、写操作确认；完全权限下所有操作不再确认，灾难性命令仍会拒绝
 - 只读识别：读写手动模式自动识别标准 sudo 查询、常见 Kubernetes/Docker/Helm 查询、管道、组合查询和 2>&1。涉及写文件（含临时文件）、执行脚本及无法确认的命令时需要审批。提权查询优先使用 sudo -n。
 - 历史对话按最近活动排序，每个对话独立保留消息和命令结果，模型使用当前对话的历史、自动摘要和按需查询能力。
-- 每条 SSH 命令或文件操作独立计时（默认 5 分钟），单条超时会返回模型继续分析。整个任务没有固定总时限；检测到工具结果没有新信息时会停止轮询并要求模型总结
+- AI 发起的每条 SSH 命令或文件操作独立计时（默认 5 分钟），单条超时会返回模型继续分析。整个任务没有固定总时限；检测到工具结果没有新信息时会停止轮询并要求模型总结
 - 任务停止：模型或工具卡住时可停止当前任务，保留已有对话，输入框立即恢复，可继续发送新消息
 
 源码结构和数据流说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ![只读诊断](docs/screenshots/02-readonly.png)
 
-更多截图：[空对话](docs/screenshots/01-chat.png) · [写操作审批](docs/screenshots/03-approval.png) · [审批后](docs/screenshots/04-approved.png) · [机器管理](docs/screenshots/05-machines.png) · [模型设置](docs/screenshots/06-settings.png)
+更多截图：[首页](docs/screenshots/01-chat.png) · [写操作审批](docs/screenshots/03-approval.png) · [审批后](docs/screenshots/04-approved.png) · [机器管理](docs/screenshots/05-machines.png) · [模型设置](docs/screenshots/06-settings.png)
+
+## SSH 连接
+
+![多标签 SSH 终端](docs/screenshots/07-terminal.png)
+
+在「机器」的编辑页选择已保存的「SSH 连接账号」。打开「SSH 连接」，点击「＋」选择一台机器。标签上的复制按钮会用相同账号再开一个独立终端。切换到其他页面时连接继续保持，关闭标签即可断开该连接。
+
+拖选文本自动复制，右键向当前光标粘贴。多行内容遵循远端 Shell 或编辑器的粘贴规则。终端支持 256 色和真彩色，语法高亮由远端程序提供。手动输入直接交给服务器，权限由登录账号决定，AI 审批策略仅适用于 AI 工具调用。
 
 ## 语音输入
 
@@ -39,13 +47,13 @@ pnpm build
 pnpm app          # 打开桌面窗口
 ```
 
-Windows 上装好依赖并构建后，直接双击 **`启动 SSH AI.vbs`** 即可；启动时不需要 Node，也不会出现命令行窗口。
+Windows 上装好依赖并构建后，直接双击 **`启动 SSH AI运维平台.vbs`** 即可；启动时不需要 Node，也不会出现命令行窗口。
 
 ## 双击启动（Windows）
 
 项目根目录有两个启动文件：
 
-- **启动 SSH AI.vbs**：双击启动，没有命令行窗口。缺 Electron 运行时或还没构建时，会弹中文提示告诉你要执行什么。
+- **启动 SSH AI运维平台.vbs**：双击启动，没有命令行窗口。缺 Electron 运行时或还没构建时，会弹中文提示告诉你要执行什么。
 - **launch.cmd**：排错用。直接运行会显示“缺依赖 / 还没构建”这类错误；运行期的问题看 `userdata\logs` 和 `userdata\startup.log`。
 
 注意：
@@ -210,4 +218,4 @@ node scripts/smoke-records.mjs  # 对话、总结、去重、删除
 - 只读命令白名单覆盖常见诊断命令，遇到缺失可以补 `server/src/ssh/policy.ts`
 - 读写模式下修改 `/etc` 等 root 文件需要 `sudo tee`，会走审批
 - 交互式命令（vim、top 交互模式、`crontab -e`、`tail -f`）会被拒绝
-- 尚未做安装包（electron-builder），目前用 `启动 SSH AI.vbs`、`launch.cmd` 或 `pnpm app` 启动
+- 尚未做安装包（electron-builder），目前用 `启动 SSH AI运维平台.vbs`、`launch.cmd` 或 `pnpm app` 启动

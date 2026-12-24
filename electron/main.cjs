@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain, clipboard } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -63,7 +63,7 @@ async function boot() {
   return started.port;
 }
 
-function isThemeSender(event) {
+function isAppSender(event) {
   if (!mainWindow || !started || event.sender !== mainWindow.webContents ||
       event.senderFrame !== mainWindow.webContents.mainFrame) return false;
   try {
@@ -73,12 +73,16 @@ function isThemeSender(event) {
   }
 }
 
+ipcMain.on('ssh-ai:terminal:paste', (event) => {
+  event.returnValue = isAppSender(event) ? clipboard.readText() : '';
+});
+
 ipcMain.on('ssh-ai:theme:get', (event) => {
-  event.returnValue = isThemeSender(event) ? readTheme(app.getPath('userData')) : null;
+  event.returnValue = isAppSender(event) ? readTheme(app.getPath('userData')) : null;
 });
 
 ipcMain.on('ssh-ai:theme:set', (event, theme) => {
-  if (!isThemeSender(event) || !isTheme(theme)) {
+  if (!isAppSender(event) || !isTheme(theme)) {
     event.returnValue = false;
     return;
   }
@@ -100,7 +104,7 @@ function createWindow(port) {
     minWidth: 1040,
     minHeight: 660,
     backgroundColor: readTheme(app.getPath('userData')) === 'light' ? '#f5f7fb' : '#0a0c10',
-    title: 'SSH AI',
+    title: 'SSH AI运维平台',
     show: !smoke,
     autoHideMenuBar: true,
     webPreferences: {
@@ -164,7 +168,7 @@ app.whenReady().then(async () => {
     createWindow(port);
   } catch (error) {
     startupLog(`boot failed: ${error && error.stack ? error.stack : String(error)}`);
-    dialog.showErrorBox('SSH AI 启动失败', error && error.stack ? error.stack : String(error));
+    dialog.showErrorBox('SSH AI运维平台启动失败', error && error.stack ? error.stack : String(error));
     app.quit();
   }
 

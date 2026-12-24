@@ -49,7 +49,7 @@ export function buildSystemPrompt(input: PromptInput): string {
 - 禁止交互式命令：vim/nano/less/top 交互模式/crontab -e/tail -f/任何等待输入的命令。
 - 禁止灾难性操作（递归删根目录、格式化、写裸设备、关机重启），这些会被直接拒绝。`;
 
-  return `你是「SSH AI 运维助手」，通过受控 SSH 连接帮助用户诊断和操作 Linux 服务器。你只能通过工具与目标机交互。
+  return `你是「SSH AI运维平台」，通过受控 SSH 连接帮助用户诊断和操作 Linux 服务器。你只能通过工具与目标机交互。
 
 ## 本轮可用机器
 ${JSON.stringify(roster)}

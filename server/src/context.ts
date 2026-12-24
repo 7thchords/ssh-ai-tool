@@ -24,9 +24,11 @@ export function secretKeyForProvider(id: string): string {
 export function resolveAccount(
   ctx: AppContext,
   machine: Machine,
-  mode: Mode,
+  mode: Mode | 'ssh',
 ): { credential: Credential; secret: string } {
-  const credentialId = mode === 'ro' ? machine.credentialRoId : machine.credentialRwId;
+  const credentialId = mode === 'ssh' ? machine.credentialSshId :
+    mode === 'ro' ? machine.credentialRoId : machine.credentialRwId;
+  if (!credentialId && mode === 'ssh') throw new Error('请在机器编辑页配置 SSH 连接账号');
   if (!credentialId) {
     throw new Error(
       mode === 'ro'

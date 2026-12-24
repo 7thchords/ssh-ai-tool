@@ -15,7 +15,7 @@ function parseOsRelease(text: string): { osFamily: OsFamily; osPretty: string } 
   return { osFamily, osPretty: pretty };
 }
 
-function asMachine(body: any, existing?: Machine): Machine {
+function asMachine(ctx: AppContext, body: any, existing?: Machine): Machine {
   const base: Machine = existing ?? {
     id: crypto.randomUUID(),
     name: '',
@@ -35,6 +35,9 @@ function asMachine(body: any, existing?: Machine): Machine {
   if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((tag: unknown) => typeof tag !== 'string'))) {
     throw new Error('机器标签必须是文本列表');
   }
+  if (body.credentialSshId != null && !ctx.store.data.credentials.some((c) => c.id === body.credentialSshId)) {
+    throw new Error('SSH 连接账号不存在，请重新选择');
+  }
   const tags: string[] = body.tags ?? base.tags ?? [];
 
   return {
@@ -44,6 +47,7 @@ function asMachine(body: any, existing?: Machine): Machine {
     host,
     port,
     credentialRoId: body.credentialRoId === null ? undefined : (body.credentialRoId ?? base.credentialRoId),
+    credentialSshId: body.credentialSshId === null ? undefined : (body.credentialSshId ?? base.credentialSshId),
     credentialRwId: body.credentialRwId === null ? undefined : (body.credentialRwId ?? base.credentialRwId),
     notes: typeof body.notes === 'string' ? body.notes : base.notes,
     updatedAt: now(),
@@ -56,13 +60,14 @@ export async function registerMachineRoutes(app: FastifyInstance, ctx: AppContex
     return ctx.store.data.machines.map((machine) => ({
       ...machine,
       roAccount: machine.credentialRoId ? credentials.get(machine.credentialRoId)?.username ?? null : null,
+      sshAccount: credentials.get(machine.credentialSshId ?? '')?.username ?? null,
       rwAccount: machine.credentialRwId ? credentials.get(machine.credentialRwId)?.username ?? null : null,
     }));
   });
 
   app.post('/api/machines', async (request, reply) => {
     try {
-      const machine = asMachine(request.body ?? {});
+      const machine = asMachine(ctx, request.body ?? {});
       ctx.store.data.machines.push(machine);
       ctx.store.save();
       return machine;
@@ -76,7 +81,7 @@ export async function registerMachineRoutes(app: FastifyInstance, ctx: AppContex
     const machine = ctx.store.data.machines.find((item) => item.id === id);
     if (!machine) return reply.code(404).send({ error: '机器不存在' });
     try {
-      const updated = asMachine(request.body ?? {}, machine);
+      const updated = asMachine(ctx, request.body ?? {}, machine);
       Object.assign(machine, updated);
       ctx.store.save();
       return machine;

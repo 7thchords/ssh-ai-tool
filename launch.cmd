@@ -1,4 +1,5 @@
 @echo off
+chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
@@ -11,7 +12,7 @@ set "ELECTRON=%~dp0node_modules\electron\dist\electron.exe"
 if not exist "%ELECTRON%" (
   if /i "%~1"=="--quiet" exit /b 2
   echo.
-  echo [SSH AI] Electron runtime not found:
+  echo [SSH AI运维平台] Electron runtime not found:
   echo   %ELECTRON%
   echo.
   echo Open a terminal in this folder and run: pnpm install
@@ -23,7 +24,7 @@ if not exist "%ELECTRON%" (
 if not exist "%~dp0server\dist\index.js" (
   if /i "%~1"=="--quiet" exit /b 3
   echo.
-  echo [SSH AI] Server build not found: server\dist\index.js
+  echo [SSH AI运维平台] Server build not found: server\dist\index.js
   echo Run: pnpm build
   echo.
   pause
@@ -33,7 +34,7 @@ if not exist "%~dp0server\dist\index.js" (
 if not exist "%~dp0web\dist\index.html" (
   if /i "%~1"=="--quiet" exit /b 3
   echo.
-  echo [SSH AI] Web build not found: web\dist\index.html
+  echo [SSH AI运维平台] Web build not found: web\dist\index.html
   echo Run: pnpm build
   echo.
   pause

@@ -9,6 +9,7 @@ import { SshManager } from './ssh/manager.js';
 import { Store } from './store.js';
 import { now } from './context.js';
 import type { AppContext } from './context.js';
+import { registerTerminal } from './routes/terminal.js';
 import { registerMachineRoutes } from './routes/machines.js';
 import { registerCredentialRoutes } from './routes/credentials.js';
 import { registerProviderRoutes } from './routes/providers.js';
@@ -61,6 +62,7 @@ export async function startServer(options: { port?: number } = {}): Promise<Star
     bodyLimit: 4 * 1024 * 1024,
   });
 
+  registerTerminal(app, ctx);
   await registerMachineRoutes(app, ctx);
   await registerCredentialRoutes(app, ctx);
   await registerProviderRoutes(app, ctx);
@@ -89,7 +91,7 @@ export async function startServer(options: { port?: number } = {}): Promise<Star
   await app.listen({ host: '127.0.0.1', port: requestedPort });
   const address = app.server.address();
   const port = address && typeof address === 'object' ? address.port : requestedPort;
-  console.log(`SSH AI server listening on http://127.0.0.1:${port}  (data: ${dataDir})`);
+  console.log(`SSH AI运维平台 listening on http://127.0.0.1:${port}  (data: ${dataDir})`);
 
   return {
     port,

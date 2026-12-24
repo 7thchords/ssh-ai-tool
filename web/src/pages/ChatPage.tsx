@@ -1015,7 +1015,7 @@ export default function ChatPage({
       {!showChat ? (
         <div className="chat-home">
           <div className="chat-empty-mark">›_</div>
-          <h1>SSH AI 运维助手</h1>
+          <h1>SSH AI运维平台</h1>
           {loading ? <p className="muted">正在加载对话…</p> : (
             <>
               <button className="btn primary home-new-conversation" disabled={!!picking}

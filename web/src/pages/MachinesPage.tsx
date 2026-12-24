@@ -13,6 +13,7 @@ interface FormState {
   tags: string[];
   credentialRoId: string;
   credentialRwId: string;
+  credentialSshId: string;
 }
 
 const EMPTY: FormState = {
@@ -23,6 +24,7 @@ const EMPTY: FormState = {
   tags: [],
   credentialRoId: '',
   credentialRwId: '',
+  credentialSshId: '',
 };
 
 const MIN_TEST_INDICATOR_MS = 500;
@@ -166,6 +168,7 @@ export default function MachinesPage() {
       tags: machine.tags ?? [],
       credentialRoId: machine.credentialRoId || '',
       credentialRwId: machine.credentialRwId || '',
+      credentialSshId: machine.credentialSshId || '',
     });
   };
 
@@ -183,6 +186,7 @@ export default function MachinesPage() {
         port: Number(form.port),
         credentialRoId: form.credentialRoId || null,
         credentialRwId: form.credentialRwId || null,
+        credentialSshId: form.credentialSshId || null,
       };
       if (form.id) {
         await api(`/api/machines/${form.id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -455,6 +459,18 @@ export default function MachinesPage() {
                 {credentials.map((credential) => (
                   <option key={credential.id} value={credential.id}>
                     {credential.username}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>SSH 连接账号</span>
+              <select value={form.credentialSshId}
+                onChange={(event) => setForm({ ...form, credentialSshId: event.target.value })}>
+                <option value="">暂不配置</option>
+                {credentials.map((credential) => (
+                  <option key={credential.id} value={credential.id}>
+                    {credential.username} · {credential.name}
                   </option>
                 ))}
               </select>

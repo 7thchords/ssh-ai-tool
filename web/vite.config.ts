@@ -12,6 +12,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '/api/terminal': { target: 'ws://127.0.0.1:3060', ws: true },
       '/api': 'http://127.0.0.1:3060',
     },
   },

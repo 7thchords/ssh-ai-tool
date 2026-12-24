@@ -66,6 +66,7 @@ export async function registerCredentialRoutes(app: FastifyInstance, ctx: AppCon
     for (const machine of ctx.store.data.machines) {
       if (machine.credentialRoId === id) machine.credentialRoId = undefined;
       if (machine.credentialRwId === id) machine.credentialRwId = undefined;
+      if (machine.credentialSshId === id) machine.credentialSshId = undefined;
     }
     ctx.store.data.credentials.splice(index, 1);
     ctx.secrets.delete(secretKeyForCredential(id));

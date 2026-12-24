@@ -33,7 +33,18 @@ class SshTimeoutError extends Error {
   }
 }
 
-function fingerprintOf(key: Buffer): string {
+export function sshOptions(machine: Machine, credential: Credential, secret: string) {
+  return {
+    host: machine.host,
+    port: machine.port,
+    username: credential.username,
+    ...(credential.authType === 'password' ? { password: secret } : { privateKey: secret }),
+    readyTimeout: 15_000,
+    keepaliveInterval: 15_000,
+  };
+}
+
+export function fingerprintOf(key: Buffer): string {
   return `SHA256:${crypto.createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`;
 }
 
@@ -118,12 +129,7 @@ export class SshManager {
           await new Promise<void>((resolve) => {
             client.once('ready', resolve);
             client.connect({
-              host: machine.host,
-              port: machine.port,
-              username: credential.username,
-              ...(credential.authType === 'password' ? { password: secret } : { privateKey: secret }),
-              readyTimeout: 15_000,
-              keepaliveInterval: 15_000,
+              ...sshOptions(machine, credential, secret),
               hostVerifier: (hostKey: Buffer) => {
                 lease.fingerprint = fingerprintOf(hostKey);
                 if (machine.hostFingerprint && machine.hostFingerprint !== lease.fingerprint) return false;
