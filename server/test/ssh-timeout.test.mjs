@@ -15,6 +15,7 @@ const { privateKey } = crypto.generateKeyPairSync('rsa', {
   publicKeyEncoding: { type: 'spki', format: 'pem' },
 });
 const clients = new Set();
+const terminalTypes = [];
 let connections = 0;
 let authentications = 0;
 let rejectAuth = false;
@@ -33,11 +34,21 @@ const server = new ssh2.Server({ hostKeys: [privateKey] }, (client) => {
   client.on('ready', () => {
     client.on('session', (accept) => {
       const session = accept();
-      session.on('pty', (acceptPty) => acceptPty());
+      session.on('pty', (acceptPty, rejectPty, info) => {
+        terminalTypes.push(info.term);
+        acceptPty();
+      });
       session.on('shell', (acceptShell) => {
         const stream = acceptShell();
         stream.on('error', () => undefined);
-        stream.on('data', (data) => stream.write(data));
+        stream.on('data', (data) => {
+          if (data.toString() === 'exit\r' || data[0] === 4) {
+            stream.exit(data[0] === 4 ? 1 : 0);
+            stream.end();
+          } else {
+            stream.write(data);
+          }
+        });
       });
       session.on('exec', (acceptExec, _reject, info) => {
         const stream = acceptExec();
@@ -184,13 +195,18 @@ try {
     assert.equal(ready.type, 'ready');
     assert.match(target.hostFingerprint, /^SHA256:/);
     const [second, duplicate] = await open();
+    assert.deepEqual(terminalTypes.slice(-2), ['linux', 'linux']);
     assert.equal(duplicate.type, 'ready');
     assert.equal(connections, baseline + 2);
-    first.close();
-    await next(first, 'close');
+    const logout = next(first, 'message');
+    first.send(Buffer.from('exit\r'));
+    assert.deepEqual(JSON.parse((await logout)[0].toString()), { type: 'exited', code: 0 });
     const echo = next(second, 'message');
     second.send(Buffer.from('hello'));
     assert.equal((await echo)[0].toString(), 'hello');
+    const eof = next(second, 'message');
+    second.send(Buffer.from([4]));
+    assert.deepEqual(JSON.parse((await eof)[0].toString()), { type: 'exited', code: 1 });
     target.hostFingerprint = 'SHA256:changed';
     assert.match((await open())[1].message, /指纹不匹配/);
     assert.equal(target.hostFingerprint, 'SHA256:changed');

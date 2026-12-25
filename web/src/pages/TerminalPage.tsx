@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import './terminal.css';
+import { attachEditorHistory } from './editorHistory';
 import { api } from '../api';
 import { Modal } from '../components/Modal';
 import type { Machine } from '../types';
@@ -13,10 +14,11 @@ interface Tab {
   ip: string;
 }
 
-function TerminalPane({ tab, visible, onReady }: {
+function TerminalPane({ tab, visible, onReady, onExit }: {
   tab: Tab;
   visible: boolean;
   onReady: (id: string, ip: string) => void;
+  onExit: (id: string) => void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
@@ -37,6 +39,9 @@ function TerminalPane({ tab, visible, onReady }: {
     terminal.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
+    // A PTY can echo the secondary device attributes reply back to xterm.
+    // Only the single-parameter query should produce another reply.
+    term.parser.registerCsiHandler({ prefix: '>', final: 'c' }, (params) => params.length > 1);
     term.open(element);
     const resize = () => {
       if (element.clientWidth && element.clientHeight) fit.fit();
@@ -44,6 +49,7 @@ function TerminalPane({ tab, visible, onReady }: {
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(element);
+    const history = attachEditorHistory(term, element);
     const ws = new WebSocket(new URL('/api/terminal', location.href).href.replace(/^http/, 'ws'));
     ws.binaryType = 'arraybuffer';
     let disposed = false;
@@ -61,7 +67,7 @@ function TerminalPane({ tab, visible, onReady }: {
     ws.onmessage = ({ data }) => {
       if (disposed) return;
       if (typeof data !== 'string') {
-        term.write(new Uint8Array(data));
+        history.write(new Uint8Array(data));
         return;
       }
       const message = JSON.parse(data);
@@ -70,6 +76,9 @@ function TerminalPane({ tab, visible, onReady }: {
         onReady(id, message.ip || machine.host);
         setStatus('');
         if (element.clientWidth) term.focus();
+      } else if (message.type === 'exited') {
+        ws.onclose = null;
+        onExit(id);
       } else if (message.type === 'closed') {
         reason = message.message;
       }
@@ -98,7 +107,7 @@ function TerminalPane({ tab, visible, onReady }: {
     const copy = async () => {
       if (!selecting) return;
       selecting = false;
-      const text = term.getSelection();
+      const text = history.selection() ?? term.getSelection();
       if (!text) return;
       try {
         await navigator.clipboard.writeText(text);
@@ -111,7 +120,7 @@ function TerminalPane({ tab, visible, onReady }: {
       if (disposed || term.options.disableStdin || !element.clientWidth) return;
       setClipboardError('');
       term.focus();
-      term.paste(text);
+      if (!history.reviewing()) term.paste(text);
     };
     const pasteDesktop = (event: Event) => paste((event as CustomEvent<string>).detail);
     const pasteBrowser = async (event: MouseEvent) => {
@@ -135,10 +144,11 @@ function TerminalPane({ tab, visible, onReady }: {
       element.removeEventListener('terminal-paste', pasteDesktop);
       element.removeEventListener('contextmenu', pasteBrowser, true);
       ws.close();
+      history.dispose();
       term.dispose();
       terminal.current = null;
     };
-  }, [machine, id, attempt, onReady]);
+  }, [machine, id, attempt, onReady, onExit]);
 
   useEffect(() => {
     if (visible) terminal.current?.focus();
@@ -196,8 +206,7 @@ function ConnectionPicker({ onOpen, onClose, onManage }: {
 }
 
 export default function TerminalPage({ active, onManage }: { active: boolean; onManage: () => void }) {
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [current, setCurrent] = useState('');
+  const [{ tabs, current }, setSessions] = useState<{ tabs: Tab[]; current: string }>({ tabs: [], current: '' });
   const [picking, setPicking] = useState(false);
   const selected = useRef<HTMLDivElement>(null);
 
@@ -208,17 +217,27 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
 
   const open = (machine: Machine) => {
     const id = crypto.randomUUID();
-    setTabs((items) => [...items, { id, machine, ip: machine.host }]);
-    setCurrent(id);
+    setSessions(({ tabs }) => ({ tabs: [...tabs, { id, machine, ip: machine.host }], current: id }));
     setPicking(false);
   };
   const onReady = useCallback((id: string, ip: string) => {
-    setTabs((items) => items.map((item) => item.id === id ? { ...item, ip } : item));
+    setSessions(({ tabs, current }) => ({
+      tabs: tabs.map((item) => item.id === id ? { ...item, ip } : item),
+      current,
+    }));
   }, []);
-  const close = (index: number) => {
-    if (current === tabs[index].id) setCurrent(tabs[index + 1]?.id ?? tabs[index - 1]?.id ?? '');
-    setTabs((items) => items.filter((_, i) => i !== index));
-  };
+  const close = useCallback((id: string) => {
+    setSessions((state) => {
+      const index = state.tabs.findIndex((tab) => tab.id === id);
+      if (index < 0) return state;
+      const remaining = state.tabs.filter((tab) => tab.id !== id);
+      const neighbor = remaining[index] ?? remaining[index - 1];
+      return {
+        tabs: remaining,
+        current: state.current === id ? neighbor?.id ?? '' : state.current,
+      };
+    });
+  }, []);
 
   return (
     <div className="terminal-page">
@@ -229,11 +248,11 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
       ) : (
         <div className="terminal-bar">
           <div className="terminal-tabs">
-            {tabs.map((tab, index) => (
+            {tabs.map((tab) => (
               <div key={tab.id} ref={current === tab.id ? selected : undefined}
                 className={'terminal-tab' + (current === tab.id ? ' selected' : '')}>
                 <button className="terminal-label" aria-pressed={current === tab.id}
-                  title={tab.machine.sshAccount + '@' + tab.ip} onClick={() => setCurrent(tab.id)}>
+                  title={tab.machine.sshAccount + '@' + tab.ip} onClick={() => setSessions((state) => ({ ...state, current: tab.id }))}>
                   {tab.machine.name} · {tab.ip}
                 </button>
                 <button title="复制连接" aria-label="复制连接" onClick={() => open(tab.machine)}>
@@ -242,7 +261,7 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
                     <path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v2" />
                   </svg>
                 </button>
-                <button className="terminal-close" title="关闭连接" aria-label="关闭连接" onClick={() => close(index)}>×</button>
+                <button className="terminal-close" title="关闭连接" aria-label="关闭连接" onClick={() => close(tab.id)}>×</button>
               </div>
             ))}
           </div>
@@ -250,7 +269,7 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
         </div>
       )}
       {tabs.map((tab) => (
-        <TerminalPane key={tab.id} tab={tab} visible={active && current === tab.id} onReady={onReady} />
+        <TerminalPane key={tab.id} tab={tab} visible={active && current === tab.id} onReady={onReady} onExit={close} />
       ))}
       {picking && <ConnectionPicker onOpen={open} onClose={() => setPicking(false)}
         onManage={() => { setPicking(false); onManage(); }} />}

@@ -14,12 +14,13 @@ function serveTerminal(ws: WebSocket, ctx: AppContext) {
   let rows = 24;
   const timer = setTimeout(() => finish('SSH 连接超时'), 25_000);
 
-  function finish(message = '连接已断开') {
+  function finish(message: string | number = '连接已断开') {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'closed', message }));
+      const event = typeof message === 'number' ? { type: 'exited', code: message } : { type: 'closed', message };
+      ws.send(JSON.stringify(event));
       ws.close();
     }
     channel?.close();
@@ -78,13 +79,13 @@ function serveTerminal(ws: WebSocket, ctx: AppContext) {
       socket.on('error', () => finish('无法连接到服务器，请检查地址和端口'));
       client.once('ready', () => {
         if (closed) return;
-        client.shell({ term: 'xterm-256color', rows, cols }, { env: { COLORTERM: 'truecolor' } }, (error, shell) => {
+        client.shell({ term: 'linux', rows, cols }, {}, (error, shell) => {
           if (error) return finish('服务器拒绝打开交互式终端');
           if (closed) return shell.close();
           channel = shell;
           clearTimeout(timer);
           shell.on('error', () => finish());
-          shell.on('close', () => finish());
+          shell.on('close', (code?: number | null) => finish(typeof code === 'number' ? code : undefined));
           shell.on('drain', () => ws.resume());
           shell.setWindow(rows, cols, 0, 0);
           ws.send(JSON.stringify({ type: 'ready', ip: socket?.remoteAddress }));
