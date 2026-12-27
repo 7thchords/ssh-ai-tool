@@ -96,6 +96,12 @@ ipcMain.on('ssh-ai:theme:set', (event, theme) => {
   }
 });
 
+const { saveAnsibleLog } = require('./ansible-log.cjs');
+ipcMain.handle('ssh-ai:ansible:save-log', (event, id) => {
+  if (!isAppSender(event)) throw new Error('无效的日志请求');
+  return saveAnsibleLog(mainWindow, started.port, id);
+});
+
 const transfers = require('./transfers.cjs');
 ipcMain.handle('ssh-ai:files', async (event, session, action, params) => {
   if (!isAppSender(event)) throw new Error('无效的文件请求');

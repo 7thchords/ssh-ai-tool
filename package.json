@@ -19,14 +19,19 @@
     "start": "node server/dist/index.js",
     "app": "node scripts/launch-app.mjs",
     "app:dev": "vite build --config web/vite.config.ts && tsc -p server/tsconfig.json && node scripts/launch-app.mjs",
-    "test": "tsc -p server/tsconfig.json && node server/test/policy.test.mjs && node server/test/archive.test.mjs && node server/test/conversations.test.mjs && node server/test/ssh-timeout.test.mjs && node --test server/test/file-transfer.test.mjs && node server/test/voice-cache.test.mjs",
+    "test": "tsc -p server/tsconfig.json && node server/test/policy.test.mjs && node server/test/archive.test.mjs && node server/test/conversations.test.mjs && node server/test/ssh-timeout.test.mjs && node --test server/test/file-transfer.test.mjs server/test/ansible.test.mjs && node server/test/voice-cache.test.mjs",
     "mock": "node scripts/mock-llm.mjs"
   },
   "dependencies": {
+    "@codemirror/lang-yaml": "^6.1.4",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@codemirror/view": "^6.44.5",
     "@fastify/static": "^8.0.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "codemirror": "^6.0.2",
     "fastify": "^5.2.0",
+    "fflate": "^0.8.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^9.1.0",
@@ -34,7 +39,8 @@
     "sherpa-onnx-node": "2.0.4",
     "ssh2": "^1.16.0",
     "undici": "^6.29.2",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

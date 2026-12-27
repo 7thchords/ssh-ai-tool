@@ -19,5 +19,8 @@ export default defineConfig({
   build: {
     outDir: path.resolve(root, 'dist'),
     emptyOutDir: true,
+    rollupOptions: {
+      output: { manualChunks: { 'editor-view': ['@codemirror/view'] } },
+    },
   },
 });

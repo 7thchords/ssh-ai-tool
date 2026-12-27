@@ -8,12 +8,13 @@ import RecordsPage from './pages/RecordsPage';
 import SettingsPage from './pages/SettingsPage';
 import VoiceSettingsPage from './pages/VoiceSettingsPage';
 
+const AnsiblePage = lazy(() => import('./pages/ansible/AnsiblePage'));
 const TerminalPage = lazy(() => import('./pages/TerminalPage'));
 
 // Keep the previous summary workflow available for a future release.
 const showIssues = false;
 
-type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'voice' | 'ssh' | 'issues' | 'records';
+type View = 'chat' | 'machines' | 'credentials' | 'settings' | 'voice' | 'ssh' | 'ansible' | 'issues' | 'records';
 
 const NAV: Array<{ id: View; label: string; icon: React.ReactNode }> = [
   { id: 'machines', label: '机器', icon: '▤' },
@@ -38,6 +39,18 @@ const NAV: Array<{ id: View; label: string; icon: React.ReactNode }> = [
         strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ verticalAlign: 'middle' }}>
         <rect x="2" y="4" width="20" height="16" rx="3" />
         <path d="m6 9 3 3-3 3m6 0h5" />
+      </svg>
+    ),
+  },
+  {
+    id: 'ansible', label: 'Ansible',
+    icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ verticalAlign: 'middle' }}>
+        <rect x="9" y="2" width="6" height="6" rx="1" />
+        <path d="M12 8v5m-7 3v-3h14v3" />
+        <rect x="2" y="16" width="6" height="6" rx="1" />
+        <rect x="16" y="16" width="6" height="6" rx="1" />
       </svg>
     ),
   },
@@ -104,6 +117,7 @@ export default function App() {
           {NAV.map((item) => (
             <button
               key={item.id}
+              lang={item.id === 'ansible' ? 'en' : 'zh-CN'}
               className={`nav-item ${view === item.id ? 'active' : ''}`}
               onClick={() => navigate(item.id)}
             >
@@ -171,6 +185,11 @@ export default function App() {
               <TerminalPage active={view === 'ssh'} onManage={() => navigate('machines')} />
             </Suspense>
           </div>
+        )}
+        {view === 'ansible' && (
+          <Suspense fallback={<div className="page muted">正在加载 Ansible…</div>}>
+            <AnsiblePage theme={theme} manage={() => navigate('machines')} />
+          </Suspense>
         )}
         {view === 'machines' && <MachinesPage />}
         {view === 'credentials' && <CredentialsPage />}

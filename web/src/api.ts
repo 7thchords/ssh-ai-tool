@@ -38,7 +38,11 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export type SseHandler = (event: string, data: any) => void;
 
 export async function streamChatRequest(body: unknown, onEvent: SseHandler, signal: AbortSignal): Promise<void> {
-  const response = await fetch('/api/chat', {
+  return streamRequest('/api/chat', body, onEvent, signal);
+}
+
+export async function streamRequest(url: string, body: unknown, onEvent: SseHandler, signal: AbortSignal): Promise<void> {
+  const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

@@ -9,6 +9,7 @@ import { SshManager } from './ssh/manager.js';
 import { Store } from './store.js';
 import { now } from './context.js';
 import type { AppContext } from './context.js';
+import { registerAnsible } from './routes/ansible.js';
 import { registerTerminal } from './routes/terminal.js';
 import { registerMachineRoutes } from './routes/machines.js';
 import { registerCredentialRoutes } from './routes/credentials.js';
@@ -64,6 +65,7 @@ export async function startServer(options: { port?: number } = {}): Promise<Star
   });
 
   const terminals = registerTerminal(app, ctx);
+  registerAnsible(app, ctx, dataDir);
   await registerMachineRoutes(app, ctx);
   await registerCredentialRoutes(app, ctx);
   await registerProviderRoutes(app, ctx);

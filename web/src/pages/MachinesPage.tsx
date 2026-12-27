@@ -337,7 +337,7 @@ export default function MachinesPage() {
                 <th>机器描述</th>
                 <th>只读账号</th>
                 <th>读写账号</th>
-                <th className="right">操作</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -470,7 +470,7 @@ export default function MachinesPage() {
                 <option value="">暂不配置</option>
                 {credentials.map((credential) => (
                   <option key={credential.id} value={credential.id}>
-                    {credential.username} · {credential.name}
+                    {credential.username}
                   </option>
                 ))}
               </select>

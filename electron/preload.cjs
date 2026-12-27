@@ -11,6 +11,10 @@ window.addEventListener('contextmenu', (event) => {
   pane.dispatchEvent(new CustomEvent('terminal-paste', { detail }));
 }, true);
 
+contextBridge.exposeInMainWorld('ansibleLogs', {
+  save: (id) => ipcRenderer.invoke('ssh-ai:ansible:save-log', id),
+});
+
 contextBridge.exposeInMainWorld('sshFiles', {
   request: (session, action, params) => ipcRenderer.invoke('ssh-ai:files', session, action, params),
 });

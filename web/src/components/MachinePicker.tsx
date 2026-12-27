@@ -5,6 +5,7 @@ import { machineLabel } from '../machineLabel';
 import { Modal } from './Modal';
 
 interface Props {
+  ansible?: boolean;
   selected: string[];
   creating: boolean;
   requireSelection: boolean;
@@ -13,7 +14,7 @@ interface Props {
   onManage: () => void;
 }
 
-export function MachinePicker({ selected, creating, requireSelection, onSave, onClose, onManage }: Props) {
+export function MachinePicker({ ansible, selected, creating, requireSelection, onSave, onClose, onManage }: Props) {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [ids, setIds] = useState<string[]>(selected);
   const [loading, setLoading] = useState(true);
@@ -49,6 +50,10 @@ export function MachinePicker({ selected, creating, requireSelection, onSave, on
     [m.name, m.host, ...(m.tags ?? [])].some((v) => v.toLowerCase().includes(query.trim().toLowerCase())),
   );
 
+  function unavailable(m: Machine) {
+    return ansible && /^(?:localhost(?:\.|$)|127\.|0\.|::|0:0:0:0:0:0:0:)/i.test(m.host);
+  }
+
   async function save() {
     if (blocked || (requireSelection && !ids.length)) return;
     setSaving(true);
@@ -63,13 +68,13 @@ export function MachinePicker({ selected, creating, requireSelection, onSave, on
   }
 
   return (
-    <Modal title={creating ? "新对话 · 选择机器" : "增减本对话的机器"} onClose={() => !saving && onClose()}
+    <Modal title={ansible ? '新建任务 · 选择机器' : creating ? "新对话 · 选择机器" : "增减本对话的机器"} onClose={() => !saving && onClose()}
       footer={<>
         <span className="muted">已选 {ids.length} 台</span>
         <div className="spacer" />
         <button className="btn ghost" disabled={saving} onClick={onClose}>取消</button>
         <button className="btn primary" disabled={blocked || (requireSelection && !ids.length)} onClick={save}>
-          {creating ? '开始对话' : '确定'}
+          {ansible ? '下一步' : creating ? '开始对话' : '确定'}
         </button>
       </>}>
       {error && <div className="banner error">{error}</div>}
@@ -77,7 +82,7 @@ export function MachinePicker({ selected, creating, requireSelection, onSave, on
         <input type="search" placeholder="搜索名称、地址或标签" value={query}
           aria-label="搜索机器" disabled={blocked} onChange={(e) => setQuery(e.target.value)} />
         <button className="btn small ghost" disabled={blocked}
-          onClick={() => setIds([...new Set([...ids, ...visible.map((m) => m.id)])])}>全选当前列表</button>
+          onClick={() => setIds([...new Set([...ids, ...visible.filter(m => !unavailable(m)).map((m) => m.id)])])}>全选当前列表</button>
         <button className="btn small ghost" disabled={blocked} onClick={() => setIds([])}>清空选择</button>
       </div>
       <div className="machine-options">
@@ -91,18 +96,19 @@ export function MachinePicker({ selected, creating, requireSelection, onSave, on
         ) : !visible.length ? <p className="muted">没有匹配的机器</p> : null}
         {visible.map((m) => (
           <label className="check" key={m.id}>
-            <input type="checkbox" checked={ids.includes(m.id)} disabled={blocked}
+            <input type="checkbox" checked={ids.includes(m.id)} disabled={blocked || unavailable(m)}
               onChange={(e) => setIds(e.target.checked ? [...ids, m.id] : ids.filter((id) => id !== m.id))} />
             <span>
               <strong>{machineLabel(m.name, m.host)}</strong>
-              <small>端口 {m.port}　只读 {m.roAccount || '未配置'}　读写 {m.rwAccount || '未配置'}</small>
+              {ansible ? <small>{unavailable(m) ? '回环地址，请改用管理节点可访问的地址' : '端口 ' + m.port}</small> :
+                <small>端口 {m.port}　只读 {m.roAccount || '未配置'}　读写 {m.rwAccount || '未配置'}</small>}
               {m.tags?.length ? <small>{m.tags.join(' · ')}</small> : null}
             </span>
           </label>
         ))}
       </div>
       <p className="muted small-text">
-        {creating ? '至少选择一台机器才能开始对话。' : '只影响当前对话。更换机器后回到只读模式，历史消息保留。'}
+        {ansible ? '本次任务将使用所选机器生成临时 Inventory。' : creating ? '至少选择一台机器才能开始对话。' : '只影响当前对话。更换机器后回到只读模式，历史消息保留。'}
       </p>
     </Modal>
   );

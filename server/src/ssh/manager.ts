@@ -73,7 +73,7 @@ export class SshManager {
 
   // Each operation leases an idle connection or creates a separate one.
   // A timeout or cancellation can therefore close its own connection safely.
-  private async withClient<T>(
+  async withClient<T>(
     machine: Machine, mode: Mode, credential: Credential, secret: string,
     timeoutMs: number, userSignal: AbortSignal | undefined,
     operation: (client: Client, signal: AbortSignal) => Promise<T>,

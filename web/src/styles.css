@@ -99,7 +99,7 @@ body {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
 }
 
 .nav-item,
@@ -122,7 +122,18 @@ body {
 }
 
 .nav .nav-item {
+  font-size: 15px;
   font-weight: 700;
+  /* Keep the original Chinese and Latin menu row heights. */
+  line-height: 18.8px;
+}
+
+.nav .nav-item:lang(en) {
+  line-height: 16px;
+}
+
+.nav .nav-icon {
+  line-height: normal;
 }
 
 :root:not([data-theme='light']) .nav .nav-item,
@@ -248,7 +259,11 @@ body {
   flex: 0 0 auto;
   padding-inline: 8px;
 }
+.machine-table :is(.actions, .machine-account, .machine-tags-preview) {
+  justify-content: center;
+}
 .machine-table td, .machine-table th {
+  text-align: center;
   padding-inline: 10px;
   white-space: nowrap;
 }
@@ -2597,6 +2612,14 @@ tbody tr:hover {
 
 :root[data-theme='light'] .sidebar {
   background: linear-gradient(180deg, #f5f9ff 0%, #edf4ff 100%);
+}
+
+:root[data-theme='light'] .nav .nav-item:not(:hover, .active) {
+  color: #40516a;
+}
+
+:root[data-theme='light'] .nav .nav-item:not(:hover, .active) .nav-icon {
+  color: var(--muted);
 }
 
 :root[data-theme='light'] .nav-item:hover {
