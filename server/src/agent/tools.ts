@@ -60,7 +60,7 @@ export function buildTools(mode: Mode, permission: PermissionMode, machineIds: s
           ? permission === 'full'
             ? '当前是读写模式·完全权限：可在目标服务器执行诊断和修改命令；所有操作直接执行，无需用户确认。'
             : '当前是读写模式·手动模式：读取类命令自动执行，修改命令会先请求用户确认。'
-          : '当前是只读模式：只允许诊断和查询命令，写操作会被拒绝。',
+          : '当前只读，可直接调用查询命令，例如 df -h、free -m、kubectl get pods -A。每次提交一条命令，权限由平台校验。',
     },
   };
   const writeFile =

@@ -11,6 +11,10 @@ window.addEventListener('contextmenu', (event) => {
   pane.dispatchEvent(new CustomEvent('terminal-paste', { detail }));
 }, true);
 
+contextBridge.exposeInMainWorld('sshFiles', {
+  request: (session, action, params) => ipcRenderer.invoke('ssh-ai:files', session, action, params),
+});
+
 contextBridge.exposeInMainWorld('sshAITheme', {
   get: () => ipcRenderer.sendSync('ssh-ai:theme:get'),
   set: (theme) => ipcRenderer.sendSync('ssh-ai:theme:set', theme),

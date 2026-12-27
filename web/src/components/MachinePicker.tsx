@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import type { Machine } from '../types';
+import { machineLabel } from '../machineLabel';
 import { Modal } from './Modal';
 
 interface Props {
@@ -93,8 +94,8 @@ export function MachinePicker({ selected, creating, requireSelection, onSave, on
             <input type="checkbox" checked={ids.includes(m.id)} disabled={blocked}
               onChange={(e) => setIds(e.target.checked ? [...ids, m.id] : ids.filter((id) => id !== m.id))} />
             <span>
-              <strong>{m.name}</strong> · {m.host}:{m.port}
-              <small>只读 {m.roAccount || '未配置'}　读写 {m.rwAccount || '未配置'}</small>
+              <strong>{machineLabel(m.name, m.host)}</strong>
+              <small>端口 {m.port}　只读 {m.roAccount || '未配置'}　读写 {m.rwAccount || '未配置'}</small>
               {m.tags?.length ? <small>{m.tags.join(' · ')}</small> : null}
             </span>
           </label>

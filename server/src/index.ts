@@ -20,6 +20,7 @@ import { registerVoiceRoutes } from './routes/voice.js';
 
 export interface StartedServer {
   port: number;
+  terminals: Map<string, import('ssh2').Client>;
   close: () => Promise<void>;
 }
 
@@ -62,7 +63,7 @@ export async function startServer(options: { port?: number } = {}): Promise<Star
     bodyLimit: 4 * 1024 * 1024,
   });
 
-  registerTerminal(app, ctx);
+  const terminals = registerTerminal(app, ctx);
   await registerMachineRoutes(app, ctx);
   await registerCredentialRoutes(app, ctx);
   await registerProviderRoutes(app, ctx);
@@ -95,6 +96,7 @@ export async function startServer(options: { port?: number } = {}): Promise<Star
 
   return {
     port,
+    terminals,
     close: async () => {
       ssh.closeAll();
       await app.close();

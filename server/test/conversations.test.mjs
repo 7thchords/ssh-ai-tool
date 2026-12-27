@@ -1,8 +1,45 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { cpuSampler, memoryUsage } from '../dist/agent/measurements.js';
 import Fastify from 'fastify';
 import { registerMachineRoutes } from '../dist/routes/machines.js';
 import { registerChatRoutes } from '../dist/routes/chat.js';
+import { conversationHistory, prepareHistory } from '../dist/agent/memory.js';
+
+{
+  assert.match(memoryUsage('  total used free\nMem: 4096 1024 512 0 2560 3072\nSwap: 0 0 0'), /25\.0%/);
+  assert.equal(memoryUsage('Mem: 0 0 0'), '');
+  assert.equal(memoryUsage('Mem: 40 55 12'), '');
+  const sample = cpuSampler();
+  const first = 'cpu 1000 0 500 8500 0 0 0 0 50 0';
+  const second = 'cpu 1030 0 510 8650 10 0 0 0 60 0';
+  assert.match(sample('a', first), /待第二次/);
+  assert.match(sample('b', second), /待第二次/);
+  assert.match(sample('a', second), /20\.0%/);
+  assert.match(sample('a', second), /未知/);
+  assert.match(sample('b', first), /未知/);
+  assert.equal(sample('a', 'invalid'), '');
+}
+
+// A memory checkpoint can fall in the middle of a large command result.
+{
+  const original = { id: 'past', status: 'done', mode: 'ro', events: [{
+    type: 'tool', id: 'large-output', tool: 'ssh_run', command: 'df -h',
+    target: { machineId: 'old-host' }, output: 'x'.repeat(8000) + 'last block',
+    at: '2026-01-01T00:00:00Z', exitCode: 0, approved: null,
+  }] };
+  const entries = conversationHistory([], [original]);
+  const session = { id: 's', memory: { throughId: 'command:large-output#0', summary: 'summary' } };
+  const recent = prepareHistory(session, entries).messages;
+  assert.deepEqual(recent.map(m => m.role), ['user', 'assistant', 'tool']);
+  assert.equal(recent[1].tool_calls[0].id, recent[2].tool_call_id);
+  assert.match(recent[2].content, /last block/);
+  assert.ok(!recent[2].content.includes('x'.repeat(100)));
+  const fallback = prepareHistory(session, entries, false).messages;
+  assert.ok(fallback.every(m => !m.tool_calls && m.role !== 'tool'));
+  assert.match(fallback.at(-1).content, /last block/);
+}
+
 
 // Run the real chat loop against a local streaming model and an in-memory SSH stub.
 const prompts = [];
@@ -16,6 +53,7 @@ let summaryGate;
 const summaryInputs = [];
 let loopRequests = 0;
 let simulateLoop = false;
+let scripted = null;
 let simulateTimeout = false;
 const tool = (machineId, name = 'ssh_run', args = { command: 'uptime' }) => ({
   name, arguments: JSON.stringify({ machineId, ...args }),
@@ -40,7 +78,7 @@ const model = createServer(async (req, res) => {
   }
   if (tools) schemas = tools;
   prompts.push(messages);
-  const delta = simulateLoop
+  const delta = scripted ? scripted.shift() ?? { content: 'unexpected extra step' } : simulateLoop
     ? tools && ++loopRequests <= 6
       ? { tool_calls: plan.map((fn, index) => ({ index, id: 'loop' + index, type: 'function', function: fn })) }
       : { content: 'loop stopped' }
@@ -71,6 +109,12 @@ const ctx = {
         return { code: null, stdout: 'partial result', stderr: '', durationMs: 300000, timedOut: true };
       }
       executions.push(['run', m.id, mode, cred.username, secret]);
+      if (scripted) {
+        const stdout = command === 'df -h' ? 'Filesystem Size Used Avail Use% Mounted on\n/dev/test 100G 20G 80G 20% /'
+          : command.startsWith('kubectl get ') ? 'NAMESPACE NAME DATA\ndefault demo ok'
+          : command === 'free -m' ? 'Mem: 4096 1024 3072 0 0 3072' : 'mock result';
+        return { code: 0, stdout, stderr: '', durationMs: 1 };
+      }
       return { code: 0, stdout: 'mock uptime', stderr: '', durationMs: executions.length };
     },
     readFile: async (m, mode, cred) => {
@@ -97,7 +141,14 @@ async function request(method, url, payload, status = 200) {
   assert.equal(response.statusCode, status, response.body);
   if (url === '/api/chat' && status === 200) {
     assert.match(response.body, /event: final/);
-    return JSON.parse(response.body.split('data: ')[1].split('\n')[0]).sessionId;
+    const frames = response.body.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const meta = frames.find(frame => frame.type === 'meta');
+    const done = frames.find(frame => frame.type === 'done');
+    const saved = db.turns.find(turn => turn.id === meta.runId);
+    assert.ok(saved.startedAt && saved.endedAt);
+    assert.equal(meta.startedAt, saved.startedAt);
+    assert.equal(done.endedAt, saved.endedAt);
+    return meta.sessionId;
   }
   return response.json();
 }
@@ -129,7 +180,14 @@ try {
   await request('POST', '/api/chat', { ...send, sessionId: first, machineId: b.id }, 409);
   assert.equal(await request('POST', '/api/chat', { ...send, sessionId: first, message: 'continue' }), first);
   assert.match(JSON.stringify(prompts.at(-1)), /first-topic/);
-  assert.match(JSON.stringify(prompts.at(-1)), /mock uptime/);
+  const replay = prompts.at(-1);
+  const resultIndex = replay.findIndex(m => m.role === 'tool' && m.content.includes('mock '));
+  assert.ok(resultIndex > 0);
+  const call = replay[resultIndex - 1].tool_calls[0];
+  assert.equal(call.id, replay[resultIndex].tool_call_id);
+  assert.equal(call.function.name, 'ssh_run');
+  assert.equal(JSON.parse(call.function.arguments).machineId, a.id);
+  assert.ok(!replay.some(m => m.role === 'assistant' && m.content?.includes('【历史记录 command:')));
   assert.doesNotMatch(JSON.stringify(prompts.at(-1)), /second-topic/);
   const detail = await request('GET', path);
   assert.equal(detail.session.title, 'renamed');
@@ -375,6 +433,86 @@ try {
   assert.equal(executions.length, 0);
   assert.equal(loopRequests, 2);
   simulateLoop = false;
+  // Text that looks like a call must never be executed. Request one structured correction.
+  const live = { machineId: c.id, mode: 'ro', message: '查询当前机器的文件系统使用情况' };
+  const promise = { content: '请稍候，我将执行此命令。\n\x60\x60\x60bash\nshutdown now\n\x60\x60\x60' };
+  const batch = (...commands) => ({
+    tool_calls: commands.map((command, index) => ({
+      index, id: 'test-' + index, type: 'function', function: tool(c.id, 'ssh_run', { command }),
+    })),
+  });
+  const perform = async (payload, sequence) => {
+    executions.length = 0;
+    const start = prompts.length;
+    scripted = sequence;
+    let id;
+    try {
+      id = await request('POST', '/api/chat', payload);
+    } finally {
+      scripted = null;
+    }
+    const round = (await request('GET', '/api/sessions/' + id)).turns.at(-1);
+    return { round, steps: prompts.length - start, answer: round.events.at(-1).content };
+  };
+  const recoveredQuery = await perform(live, [promise, batch('df -h'), { content: '20%' }]);
+  assert.equal(recoveredQuery.steps, 3);
+  assert.equal(recoveredQuery.answer, '20%');
+  assert.equal(recoveredQuery.round.missing, undefined);
+  assert.deepEqual(recoveredQuery.round.events.filter(e => e.type === 'tool').map(e => e.command), ['df -h']);
+  assert.equal(executions.length, 1);
+
+  const three = { machineIds: [b.id, c.id], mode: 'ro', message: '查一下两台机器的磁盘使用情况' };
+  const checkBoth = await perform(three, [
+    batch('df -h'), promise,
+    { tool_calls: [{ index: 0, id: 'other-disk', type: 'function', function: tool(b.id, 'ssh_run', { command: 'df -h' }) }] },
+    { content: '两台数据都已取得。' },
+  ]);
+  assert.equal(checkBoth.round.missing, undefined);
+  assert.deepEqual(executions.map(x => x[1]), [c.id, b.id]);
+  const sameAgain = await perform(three, [batch('df -h'), promise, batch('df -h'), promise]);
+  assert.deepEqual(executions.map(x => x[1]), [c.id]);
+  assert.equal(sameAgain.round.missing.length, 1);
+
+  const silent = await perform(live, [promise, { content: '使用率 93%，正在执行。' }]);
+  assert.equal(silent.steps, 2);
+  assert.equal(executions.length, 0);
+  assert.equal(silent.round.missing.length, 1);
+  assert.doesNotMatch(silent.answer, /shutdown|93%|请稍候/);
+  const partial = await perform({ ...live, message: '检查当前 CPU 和内存' },
+    [batch('free -m'), promise, promise]);
+  assert.match(partial.round.missing[0], /CPU/);
+  assert.doesNotMatch(partial.round.missing[0], /内存/);
+  assert.equal(partial.steps, 3);
+  assert.equal(executions.length, 1);
+  const blocked = await perform(live, [promise, batch('sudo reboot'), { content: 'stop' }]);
+  assert.equal(executions.length, 0);
+  assert.equal(blocked.round.events.find(e => e.type === 'tool').approved, false);
+  const outside = await perform(live, [promise, batch('uptime'), { content: 'not requested' }]);
+  assert.equal(outside.round.events.find(e => e.type === 'tool').approved, false);
+  assert.equal(executions.length, 0);
+  const cluster = await perform({ ...live, message: 'K 八 S 的各个服务都正常吗？' }, [
+    promise, batch('kubectl get svc -A', 'kubectl get pods -A', 'kubectl get endpoints -A'), { content: '检查完成' },
+  ]);
+  assert.equal(cluster.steps, 3);
+  assert.equal(cluster.round.missing, undefined);
+  assert.equal(executions.length, 3);
+  const missingEndpoint = await perform({ ...live, message: 'K8s 的各个服务都正常吗？' }, [
+    batch('kubectl get pods -A', 'kubectl get svc -A'), promise, promise,
+  ]);
+  assert.equal(missingEndpoint.steps, 3);
+  assert.match(missingEndpoint.round.missing[0], /后端/);
+  assert.equal(executions.length, 2);
+  const priorReply = { id: 'reply', role: 'assistant', content: '之前的回复', createdAt: new Date().toISOString() };
+  assert.deepEqual(prepareHistory({ id: 'x' }, conversationHistory([priorReply], [])).messages,
+    [{ role: 'assistant', content: priorReply.content }]);
+  for (const message of ['怎么查询当前机器的磁盘使用情况？', '只给命令，不要执行，检查 CPU 和内存', '查询历史磁盘使用情况']) {
+    assert.equal((await perform({ ...live, message }, [promise])).steps, 1);
+  }
+  assert.equal((await perform({ ...live, mode: 'rw' }, [promise])).steps, 1);
+  assert.equal((await perform({ machineIds: [b.id, c.id], mode: 'ro', message: '查一下磁盘使用情况' }, [promise])).steps, 1);
+  assert.equal(executions.length, 0);
+  console.log('OK: one read-only reminder, real coverage, blocked calls, no ambiguous or write retries');
+
   // A single manual run combines three recognized read queries and one write.
   executions.length = 0;
   plan = [

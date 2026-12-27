@@ -32,7 +32,7 @@ export type AgentEvent =
   | ({ type: 'approval_required' } & ApprovalRequest)
   | { type: 'approval_result'; id: string; approved: boolean }
   | { type: 'tool_result'; target?: TargetInfo; id: string; tool: string; ok: boolean; exitCode: number | null; output: string; durationMs: number }
-  | { type: 'final'; content: string }
+  | { type: 'final'; content: string; missing?: string[] }
   | { type: 'error'; message: string };
 
 export interface AgentTarget {

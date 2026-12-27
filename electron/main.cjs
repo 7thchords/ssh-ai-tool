@@ -88,12 +88,23 @@ ipcMain.on('ssh-ai:theme:set', (event, theme) => {
   }
   try {
     saveTheme(app.getPath('userData'), theme);
-    mainWindow.setBackgroundColor(theme === 'light' ? '#f5f7fb' : '#0a0c10');
+    mainWindow.setBackgroundColor(theme === 'light' ? '#f5f7fb' : '#0f1115');
     event.returnValue = true;
   } catch (error) {
     startupLog('theme save failed: ' + String(error));
     event.returnValue = false;
   }
+});
+
+const transfers = require('./transfers.cjs');
+ipcMain.handle('ssh-ai:files', async (event, session, action, params) => {
+  if (!isAppSender(event)) throw new Error('无效的文件请求');
+  const client = started.terminals.get(session);
+  if (client && action === 'places') {
+    return Object.entries({ desktop: '桌面', downloads: '下载', documents: '文档', home: '用户目录', pictures: '图片' })
+      .map(([key, name]) => ({ name, path: app.getPath(key) }));
+  }
+  return transfers.request(client, action, params);
 });
 
 function createWindow(port) {
@@ -103,7 +114,7 @@ function createWindow(port) {
     height: 860,
     minWidth: 1040,
     minHeight: 660,
-    backgroundColor: readTheme(app.getPath('userData')) === 'light' ? '#f5f7fb' : '#0a0c10',
+    backgroundColor: readTheme(app.getPath('userData')) === 'light' ? '#f5f7fb' : '#0f1115',
     title: 'SSH AI运维平台',
     show: !smoke,
     autoHideMenuBar: true,
@@ -156,7 +167,16 @@ function createWindow(port) {
     void shell.openExternal(url);
     return { action: 'deny' };
   });
+  mainWindow.on('close', (event) => {
+    if (!transfers.hasWork()) return;
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: 'warning', title: '文件传输', message: '退出平台将取消尚未完成的文件传输。',
+      buttons: ['继续传输', '取消传输并退出'], defaultId: 0, cancelId: 0,
+    });
+    if (choice !== 1) event.preventDefault();
+  });
   mainWindow.on('closed', () => {
+    transfers.shutdown();
     mainWindow = null;
   });
 }
@@ -194,6 +214,7 @@ app.on('before-quit', (event) => {
   shuttingDown = true;
   const instance = started;
   started = null;
+  transfers.shutdown();
   instance
     .close()
     .catch(() => undefined)

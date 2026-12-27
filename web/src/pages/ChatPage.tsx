@@ -11,10 +11,14 @@ import { VoiceButton, VoiceFeedback } from '../voice/VoiceControl';
 import { orderedSelectedIds, toggleTurnSelection } from '../selection';
 import type { IssueSummary, Machine, Mode, PermissionMode, Provider, SessionRecord, TargetInfo, Turn } from '../types';
 
+import { CopyMessage, MessageClock, MessageTime } from '../components/MessageTime';
+import { machineLabel } from '../machineLabel';
+import { roundSummary, type RoundStatus } from '../roundSummary';
+
 type ToolStatus = 'waiting' | 'running' | 'ok' | 'error' | 'denied' | 'stopped';
 
 function targetLabel(target: TargetInfo) {
-  return `${target.name} · ${target.account}@${target.host}:${target.port}`;
+  return machineLabel(target.name, target.host) + ' · ' + target.account + ' · 端口 ' + target.port;
 }
 
 type ItemMeta = {
@@ -27,7 +31,16 @@ type ItemMeta = {
 };
 
 type Item =
-  | ({ kind: 'user'; id: string; content: string; mode: Mode } & ItemMeta)
+  | ({
+      kind: 'user';
+      id: string;
+      content: string;
+      mode: Mode;
+      startedAt: string;
+      endedAt?: string;
+      roundStatus?: RoundStatus;
+      missing?: string[];
+    } & ItemMeta)
   | ({ kind: 'assistant'; id: string; content: string; streaming: boolean; final?: boolean } & ItemMeta)
   | ({
       kind: 'tool';
@@ -38,9 +51,6 @@ type Item =
       risk: string;
       action: string;
       status: ToolStatus;
-      output?: string;
-      exitCode?: number | null;
-      durationMs?: number;
       approval?: { id: string; status: 'pending' | 'approved' | 'denied' };
     } & ItemMeta)
   | ({ kind: 'error'; id: string; content: string } & ItemMeta);
@@ -73,86 +83,33 @@ function statusLabel(status: ToolStatus): string {
 
 type ToolItem = Extract<Item, { kind: 'tool' }>;
 
-function ToolCard({
+function CommandRow({
   item,
   onDecide,
 }: {
   item: ToolItem;
   onDecide: (approvalId: string, approved: boolean) => void;
 }) {
-  const [open, setOpen] = useState(item.approval?.status === 'pending');
-
-  useEffect(() => {
-    if (item.approval?.status === 'pending') setOpen(true);
-  }, [item.approval?.status]);
-
-  const approval = item.approval;
-  const output = item.output;
-
+  const { target, approval } = item;
   return (
-    <div className={`tool-card ${item.status}`}>
-      <button type="button" className="tool-head" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
-        <span className="tool-chevron">{open ? '▾' : '▸'}</span>
-        {item.target && <span className="tool-target" title={targetLabel(item.target)}>
-          {item.target.name} · {item.target.host}
-        </span>}
-        <span className="tool-name">{item.tool}</span>
-        <code className="tool-cmd">{item.command}</code>
-        <span className={`badge risk-${item.risk}`}>{item.risk}</span>
-        <span className={`badge status-${item.status}`}>{statusLabel(item.status)}</span>
-      </button>
-
-      {open ? (
-        <div className="tool-body">
-          {item.target && <strong className="target-detail">{targetLabel(item.target)}</strong>}
-          <pre className="tool-command">{item.command}</pre>
-
-          {approval ? (
-            <div className="tool-approval">
-              <span
-                className={`badge ${
-                  approval.status === 'approved'
-                    ? 'ok-soft'
-                    : approval.status === 'denied'
-                      ? 'risk-L3'
-                      : 'risk-L2'
-                }`}
-              >
-                {approval.status === 'approved'
-                  ? '已审批'
-                  : approval.status === 'denied'
-                    ? '已拒绝'
-                    : '写操作需要确认'}
-              </span>
-              {approval.status === 'pending' ? (
-                <div className="approval-actions">
-                  <button className="btn primary small" onClick={() => onDecide(approval.id, true)}>
-                    允许
-                  </button>
-                  <button className="btn ghost small" onClick={() => onDecide(approval.id, false)}>
-                    拒绝
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
-          {output ? (
-            <div className="tool-output-block">
-              <div className="tool-output-meta">
-                输出
-                {item.exitCode !== undefined && item.exitCode !== null ? ` · exit ${item.exitCode}` : ''}
-                {item.durationMs !== undefined ? ` · ${item.durationMs}ms` : ''}
-              </div>
-              <pre className="tool-output">{output}</pre>
-            </div>
-          ) : null}
-
-          {!output && !approval && (item.status === 'running' || item.status === 'waiting') ? (
-            <div className="tool-running">{item.status === 'waiting' ? '等待确认…' : '执行中…'}</div>
-          ) : null}
+    <div className="thought-command">
+      <div className="thought-line">
+        {target && (
+          <span className="thought-machine" title={targetLabel(target)}>{machineLabel(target.name, target.host)}</span>
+        )}
+        <code>{item.tool === 'lookup_history' ? '查询历史：' : ''}{item.command}</code>
+        <span className={'badge status-' + item.status}>{statusLabel(item.status)}</span>
+      </div>
+      {approval?.status === 'pending' && (
+        <div className="tool-approval">
+          <span className={'badge risk-' + item.risk}>需要确认 · {item.risk}</span>
+          {target && <strong className="target-detail">{targetLabel(target)}</strong>}
+          <div className="approval-actions">
+            <button type="button" className="btn primary small" onClick={() => onDecide(approval.id, true)}>允许</button>
+            <button type="button" className="btn ghost small" onClick={() => onDecide(approval.id, false)}>拒绝</button>
+          </div>
         </div>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -189,7 +146,7 @@ function MessageRow({
         <div className="msg-meta">
           <span>你</span>
           {item.targets?.length ? <span title={item.targets.map(targetLabel).join('\n')}>
-            {item.targets.length === 1 ? item.targets[0].name : `已选 ${item.targets.length} 台`}
+            {item.targets.length === 1 ? machineLabel(item.targets[0].name, item.targets[0].host) : `已选 ${item.targets.length} 台`}
           </span> : null}
           <span className={`badge ${item.mode === 'rw' ? 'risk-L2' : 'risk-L0'}`}>
             {modeLabel}
@@ -197,6 +154,10 @@ function MessageRow({
           {item.historical ? <span className="badge soft">历史</span> : null}
         </div>
         <div className="msg-body">{item.content}</div>
+        <div className="msg-meta question-footer">
+          <MessageTime at={item.startedAt} label="发送时间" />
+          <CopyMessage text={item.content} />
+        </div>
       </div>
     );
   }
@@ -230,7 +191,7 @@ function MessageRow({
   }
 
   if (item.kind === 'tool') {
-    return <ToolCard item={item} onDecide={onDecide} />;
+    return <CommandRow item={item} onDecide={onDecide} />;
   }
 
   return (
@@ -260,7 +221,7 @@ function ThinkingGroup({
   const running =
     tools.some((tool) => tool.status === 'running' || tool.status === 'waiting') ||
     (active && tools.length === 0);
-  const failed = tools.some((tool) => tool.status === 'error');
+  const failed = tools.some(tool => tool.status === 'error' || tool.status === 'denied' || tool.status === 'stopped');
 
   return (
     <div className="thinking">
@@ -270,14 +231,14 @@ function ThinkingGroup({
         {tools.length > 0 ? <span className="thinking-meta">{tools.length} 条命令</span> : null}
         <span className="thinking-status">
           {pending ? (
-            <span className="badge risk-L2">等待确认</span>
+            <span className="thought-pending">等待确认</span>
           ) : running ? (
             <span className="thinking-running">
               <span className="streaming-dot" />
               执行中
             </span>
           ) : (
-            <span className={`badge ${failed ? 'status-error' : 'status-ok'}`}>{failed ? '有失败' : '完成'}</span>
+            <span className={failed ? 'thought-failed' : undefined}>{failed ? '有未成功的调用' : '步骤已结束'}</span>
           )}
         </span>
       </button>
@@ -330,7 +291,7 @@ function renderConversation(
         <ThinkingGroup
           key={`thinking-${item.id}`}
           items={thinking}
-          active={finals.length === 0 && errors.length === 0}
+          active={!item.roundStatus && finals.length === 0 && errors.length === 0}
           onDecide={onDecide}
         />,
       );
@@ -342,6 +303,29 @@ function renderConversation(
     for (const entry of errors) {
       nodes.push(<MessageRow key={entry.id} item={entry} onDecide={onDecide} />);
     }
+
+    const tools = segment.filter((entry): entry is ToolItem => entry.kind === 'tool');
+    const status = item.roundStatus;
+    const waiting = tools.some(tool => tool.approval?.status === 'pending');
+    const executing = tools.some(tool => tool.status === 'running' ||
+      (tool.approval?.status === 'approved' && tool.status === 'waiting'));
+    const streaming = segment.some(entry => entry.kind === 'assistant' && entry.streaming);
+    let label = '正在等待模型回复';
+    if (status) {
+      label = roundSummary(status, tools, item.missing);
+    } else if (errors.length) label = '本轮出错';
+    else if (waiting) label = '等待你确认';
+    else if (executing) label = '正在执行命令';
+    else if (streaming) label = '正在生成回复';
+    else if (finals.length) label = '正在收尾';
+
+    nodes.push(
+      <div key={item.id + '-status-line'} className="msg-meta round-summary" role="status">
+        {!status && !errors.length && <span className="streaming-dot" aria-hidden="true" />}
+        <span title={item.missing?.join('；')}>{label}</span>
+        {status && <MessageTime at={item.endedAt} label="回复结束时间" />}
+      </div>,
+    );
 
     index = next;
   }
@@ -355,6 +339,10 @@ function turnToItems(turn: Turn): Item[] {
       kind: 'user',
       id: `${turn.id}-user`,
       content: turn.userText,
+      roundStatus: turn.status,
+      missing: turn.missing,
+      startedAt: turn.startedAt,
+      endedAt: turn.endedAt,
       targets: turn.targets,
       mode: turn.mode,
       permission: turn.permission,
@@ -374,11 +362,8 @@ function turnToItems(turn: Turn): Item[] {
         tool: event.tool,
         command: event.command,
         risk: event.risk,
-        action: 'allow',
+        action: denied ? 'deny' : 'allow',
         status: denied ? 'denied' : event.exitCode === 0 ? 'ok' : 'error',
-        output: event.output,
-        exitCode: event.exitCode ?? undefined,
-        durationMs: event.durationMs,
         runId: turn.id,
         sessionId: turn.sessionId,
         historical: true,
@@ -397,7 +382,7 @@ function turnToItems(turn: Turn): Item[] {
     }
   });
 
-  if (turn.status !== 'done') {
+  if (turn.status !== 'done' && turn.status !== 'running') {
     items.push({
       kind: 'error',
       id: turn.id + '-status',
@@ -431,7 +416,6 @@ export default function ChatPage({
   const [input, setInput] = useState('');
   const voice = useVoiceInput();
   const [busy, setBusy] = useState(false);
-  const [awaitingModel, setAwaitingModel] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [runId, setRunId] = useState<string | undefined>();
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -464,7 +448,7 @@ export default function ChatPage({
   const unconfigured = chosen.filter((item) => !accountName(item));
   const showChat = Boolean(sessionId) || machineIds.length > 0;
   const ready = chosen.length > 0 && !missing && unconfigured.length === 0;
-  const scopeLabel = chosen.map((m) => m.name + ' · ' + m.host).join('、');
+  const scopeLabel = chosen.map((m) => machineLabel(m.name, m.host)).join('、');
   const provider = providers.find((item) => item.id === providerId);
   const hasStreamingOutput = items.some((item) => item.kind === 'assistant' && item.streaming);
   const changeBaseMode = (next: Mode) => {
@@ -538,7 +522,7 @@ export default function ChatPage({
     if (!autoScrollRef.current) return;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [items, busy, active, awaitingModel]);
+  }, [items, busy, active]);
 
   const rememberDraft = () => {
     if (!sessionId) return;
@@ -635,15 +619,14 @@ export default function ChatPage({
           }
           if (target < 0) return prev;
           return prev.map((item, index) =>
-            index === target ? { ...item, runId: data.runId, sessionId: data.sessionId, targets: data.targets } : item,
+            index === target && item.kind === 'user' ? {
+              ...item, runId: data.runId, sessionId: data.sessionId, targets: data.targets,
+              startedAt: data.startedAt ?? item.startedAt,
+            } : item,
           );
         });
         break;
-      case 'step':
-        setAwaitingModel(true);
-        break;
       case 'token': {
-        setAwaitingModel(false);
         let id = assistantIdRef.current;
         if (!id) {
           id = uid();
@@ -671,7 +654,6 @@ export default function ChatPage({
         break;
       }
       case 'tool_call': {
-        setAwaitingModel(false);
         assistantIdRef.current = null;
         setItems((prev) => {
           const settled = prev.map((item) =>
@@ -723,18 +705,19 @@ export default function ChatPage({
             item.kind === 'tool' && item.id === data.id
               ? {
                   ...item,
-                  status: data.ok ? 'ok' : 'error',
-                  output: data.output,
-                  exitCode: data.exitCode,
-                  durationMs: data.durationMs,
+                  status: data.ok ? 'ok' : item.action === 'deny' || item.approval?.status === 'denied' ? 'denied' : 'error',
                 }
               : item,
           ),
         );
         break;
       case 'final':
-        setAwaitingModel(false);
         assistantIdRef.current = null;
+        if (data.missing?.length) {
+          const runId = runIdRef.current;
+          setItems(prev => prev.map(item => item.kind === 'user' && item.runId === runId
+            ? { ...item, missing: data.missing } : item));
+        }
         setItems((prev) => {
           const streaming = prev.find((item) => item.kind === 'assistant' && item.streaming);
           if (streaming && streaming.kind === 'assistant') {
@@ -757,7 +740,6 @@ export default function ChatPage({
         });
         break;
       case 'error':
-        setAwaitingModel(false);
         assistantIdRef.current = null;
         setItems((prev) => [
           ...prev.map((item) => {
@@ -782,10 +764,15 @@ export default function ChatPage({
           { kind: 'error', id: uid(), content: data.message },
         ]);
         break;
-      case 'done':
+      case 'done': {
+        const endedAt = data.endedAt ?? new Date().toISOString();
+        setItems(prev => prev.map(item =>
+          item.kind === 'user' && item.runId === data.runId ? { ...item, roundStatus: data.status, endedAt } : item,
+        ));
         setBusy(false);
         setRunId(undefined);
         break;
+      }
       default:
         break;
     }
@@ -819,13 +806,14 @@ export default function ChatPage({
     setConfirmOpen(false);
     setInput('');
     setBusy(true);
-    setAwaitingModel(true);
     setError('');
     assistantIdRef.current = null;
     runIdRef.current = null;
     sessionIdRef.current = null;
     autoScrollRef.current = true;
-    setItems((prev) => [...prev, { kind: 'user', id: uid(), content: text, mode, permission }]);
+    const userId = uid();
+    const startedAt = new Date().toISOString();
+    setItems((prev) => [...prev, { kind: 'user', id: userId, content: text, mode, permission, startedAt }]);
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -854,6 +842,11 @@ export default function ChatPage({
       }
     } finally {
       if (activeStreamRef.current === streamId) {
+        const endedAt = new Date().toISOString();
+        setItems(prev => prev.map(item =>
+          item.kind === 'user' && item.id === userId && !item.roundStatus
+            ? { ...item, roundStatus: 'disconnected', endedAt } : item,
+        ));
         activeStreamRef.current = null;
         abortRef.current = null;
         assistantIdRef.current = null;
@@ -876,9 +869,12 @@ export default function ChatPage({
     setError('');
     setRevision((n) => n + 1);
 
+    const endedAt = new Date().toISOString();
     setItems((prev) => {
       let hadStreaming = false;
+      const lastUser = [...prev].reverse().find(item => item.kind === 'user' && !item.roundStatus);
       const next: Item[] = prev.map((item) => {
+        if (item === lastUser && item.kind === 'user') return { ...item, roundStatus: 'cancelled', endedAt };
         if (item.kind === 'assistant' && item.streaming) {
           hadStreaming = true;
           return {
@@ -899,7 +895,6 @@ export default function ChatPage({
               ...item,
               status: 'stopped',
               approval,
-              output: item.output ?? '已停止当前任务。',
             };
           }
           return approval !== item.approval ? { ...item, approval } : item;
@@ -1051,7 +1046,7 @@ export default function ChatPage({
         <div className="chat-head-right">
           {chosen.length > 0 ? (
             <span className={`account-chip ${mode === 'rw' ? 'warning' : ''}`}
-              title={chosen.map((m) => m.name + ' · ' + (accountName(m) || '未配置')).join('\n')}>
+              title={chosen.map((m) => machineLabel(m.name, m.host) + ' · ' + (accountName(m) || '未配置')).join('\n')}>
               {mode === 'ro' ? '只读' : '读写'} · {chosen.length === 1 ? accountName(chosen[0]) || '未配置账号' : chosen.length + ' 台机器'}
             </span>
           ) : null}
@@ -1097,7 +1092,7 @@ export default function ChatPage({
         </div>
       ) : unconfigured.length > 0 ? (
         <div className="banner warn">
-          <span>{unconfigured.map((m) => m.name).join('、')} 未配置{mode === 'ro' ? '只读' : '读写'}账号，请配置或取消选择。</span>
+          <span>{unconfigured.map((m) => machineLabel(m.name, m.host)).join('、')} 未配置{mode === 'ro' ? '只读' : '读写'}账号，请配置或取消选择。</span>
           <button className="btn small" onClick={() => onNavigate('machines')}>
             去配置
           </button>
@@ -1144,13 +1139,8 @@ export default function ChatPage({
           </div>
         ) : null}
 
-        {conversationNodes}
-        {busy && awaitingModel && (
-          <div className="msg-meta" role="status">
-            <span className="streaming-dot" aria-hidden="true" />
-            <span>正在思考…</span>
-          </div>
-        )}
+        <MessageClock>{conversationNodes}</MessageClock>
+
       </div>
 
       {showIssues && selected.length > 0 ? (
@@ -1210,7 +1200,7 @@ export default function ChatPage({
                 >
                   {providers.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.name} · {item.model}
+                      {item.model}
                     </option>
                   ))}
                 </select>
@@ -1290,8 +1280,8 @@ export default function ChatPage({
           <div className="confirm-grid">
             {chosen.map((m) => (
               <div className="span-2" key={m.id}>
-                <span className="muted">{m.name}</span>
-                <strong className="target-detail">{accountName(m)}@{m.host}:{m.port}</strong>
+                <span className="muted">{machineLabel(m.name, m.host)}</span>
+                <strong className="target-detail">{accountName(m)} · 端口 {m.port}</strong>
               </div>
             ))}
             <div>
@@ -1303,7 +1293,7 @@ export default function ChatPage({
             <div>
               <span className="muted">模型</span>
               <strong>
-                {provider.name} · {provider.model}
+                {provider.model}
               </strong>
             </div>
           </div>

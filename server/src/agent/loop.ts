@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { planQuery } from './query.js';
+import { cpuSampler, memoryUsage } from './measurements.js';
 import type { AgentEvent, AgentRunInput, ApprovalRequest, AuditRecord } from './types.js';
 import type { LlmMessage, StreamResult } from './llm.js';
 import { streamChat } from './llm.js';
@@ -84,20 +86,37 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         ? '所有操作都会直接执行，不会请求用户确认。除非用户明确要求“只给命令、不要执行”，否则应直接使用工具执行；不要要求用户确认，也不要要求用户切换到其他模式。灾难性操作和交互式命令仍会被后端拒绝。'
         : mode === 'rw'
           ? '读取类命令会自动执行；写操作和无法判断是否只读的操作会请求用户确认。除非用户明确要求“只给命令、不要执行”，否则应直接使用工具执行；不要要求用户自己执行，也不要要求用户切换到读写模式。'
-        : '只允许诊断和读取；不要尝试写操作，也不要要求用户切换到其他模式。') +
+        : '只读允许 ssh_run 实时查询。实时检查先发起结构化调用，取得结果后再回答。') +
       ' 历史消息中的模式标签只代表当时那一轮，不代表当前。',
   });
+  const query = input.provider.supportsTools ? planQuery(input) : undefined;
+  if (query) {
+    messages.push({
+      role: 'system',
+      content: '本轮是实时只读检查。以下每行开头为 machineId，其后是该目标需要核对的查询。' +
+        '逐项发起 ssh_run 调用，每条命令独立调用，不能漏项。不要仅输出执行步骤。' +
+        '只读查询无需切换模式。结束时按证据给出结论，权限建议仅在本轮确实发生权限错误时提供。\n' + query.hint(),
+    });
+  }
   messages.push({ role: 'user', content: input.userText });
 
+  const sampleCpu = cpuSampler();
   let step = 0;
   const lastToolOutputs = new Map<string, string>();
   let forceFinal = false;
+  let reminderStep = 0;
+  let remoteAttempted = false;
+  let queryFailed = false;
+  let received = false;
 
   while (true) {
     if (input.signal.aborted) throw new Error('任务已取消');
     step += 1;
     yield { type: 'step', index: step };
+    // A draft with no evidence may be discarded. Don't stream promises as a final answer.
+    const reviewing = query?.incomplete() ?? false;
 
+    const correction = step === reminderStep;
     let result: StreamResult | undefined;
     for await (const event of streamChat({
       baseUrl: input.provider.baseUrl,
@@ -105,19 +124,34 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       model: input.provider.model,
       temperature: input.provider.temperature,
       messages,
-      tools: forceFinal ? undefined : input.provider.supportsTools ? tools : undefined,
+      tools: forceFinal || !provider.supportsTools ? undefined
+        : correction ? tools.filter(tool => tool.function.name === 'ssh_run') : tools,
       signal: input.signal,
     })) {
-      if (event.type === 'token') yield { type: 'token', text: event.text };
-      else result = event.result;
+      if (event.type === 'token') {
+        if (!reviewing) yield { type: 'token', text: event.text };
+      } else result = event.result;
     }
     if (!result) throw new Error('模型没有返回结果');
-    if (forceFinal) {
-      yield { type: 'final', content: result.content || '已停止工具调用，模型没有返回进一步结论。可根据已获得的结果继续提问。' };
-      return;
-    }
-    if (!result.toolCalls.length) {
-      yield { type: 'final', content: result.content || '（模型没有返回内容）' };
+    if (forceFinal || !result.toolCalls.length) {
+      const missing = query?.note() ?? [];
+      if (query && missing.length && !forceFinal && !reminderStep &&
+          !queryFailed && (!remoteAttempted || received) && !input.signal.aborted) {
+        reminderStep = step + 1;
+        messages.push({
+          role: 'system',
+          content: '上一条仅有文字，平台未取得以下数据。现在发起 ssh_run 函数调用。按下列 machineId 和 command 原样填写参数，不含中文括号中的说明。每次调用只查一项，禁止重复已完成项。无法执行就如实说明，不要编造。\n' + query.hint(),
+        });
+        continue;
+      }
+      const fallback = forceFinal ? '已停止重复查询。' : '（模型没有返回内容）';
+      let content = result.content || fallback;
+      if (missing.length) {
+        const gap = '本轮未核实：' + missing.join('；') + '。';
+        content = received ? gap + '\n\n' + content
+          : gap + (remoteAttempted ? '未取得有效的远程结果，请查看调用记录。' : '模型没有发起远程查询，当前无法判断。');
+      }
+      yield { type: 'final', content, ...(missing.length ? { missing } : {}) };
       return;
     }
 
@@ -133,6 +167,8 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
     });
 
     let madeNoProgress = false;
+    let readQueryDenied = false;
+    let collected = false;
     for (const call of toolCalls) {
       if (input.signal.aborted) throw new Error('任务已取消');
       // Model-generated call ids can repeat across rounds. UI and approvals use a unique local id.
@@ -163,6 +199,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         observeResult(signature, output);
         continue;
       }
+      remoteAttempted = true;
       const selected = args.machineId === undefined && targets.length === 1 && !input.requireMachineId
         ? targets[0]
         : targets.find((item) => item.machine.id === args.machineId);
@@ -191,6 +228,10 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         }
       }
 
+      if (correction && selected && (tool !== 'ssh_run' || !query?.allowsRetry(selected.machine.id, command))) {
+        decision = deny('本次补查只允许按缺项使用指定的只读查询命令。');
+        forceFinal = true;
+      }
       if (!selected) {
         decision = deny('缺少有效的 machineId 或目标不在本轮清单内。未执行，请核实目标。');
       }
@@ -235,7 +276,8 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
           outputPreview: output.slice(0, 500),
           output,
         });
-        if (!selected) forceFinal = true;
+        if (!selected || correction) forceFinal = true;
+        else if (mode === 'ro' && tool === 'ssh_run') readQueryDenied = true;
         yield { type: 'tool_result', target, id: callId, tool, ok: false, exitCode: null, output, durationMs: 0 };
         resultForModel(output);
         continue;
@@ -281,6 +323,17 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         if (tool === 'ssh_run') {
           const execResult = await ssh.run(machine, mode, credential, secret, command, SSH_OPERATION_TIMEOUT_MS, input.signal);
           output = formatExec(execResult);
+          if (execResult.code === 0 && !execResult.timedOut) {
+            const probe = command.trim();
+            const measurement = probe === 'head -n 1 /proc/stat' ? sampleCpu(machine.id, execResult.stdout)
+              : probe === 'free -m' ? memoryUsage(execResult.stdout) : '';
+            if (measurement) output += '\n' + measurement;
+            if (execResult.stdout.trim()) {
+              received = true;
+              collected = true;
+              query?.observe(machine.id, probe, execResult.stdout, measurement);
+            }
+          }
           exitCode = execResult.timedOut ? null : execResult.code;
           durationMs = execResult.durationMs;
         } else if (tool === 'read_file') {
@@ -316,6 +369,7 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
         durationMs = Date.now() - started;
       }
 
+      if (exitCode !== 0) queryFailed = true;
       input.onAudit({
         target,
         runId: input.runId,
@@ -341,6 +395,21 @@ export async function* runAgent(input: AgentRunInput): AsyncGenerator<AgentEvent
       if (input.signal.aborted) throw new Error('任务已取消');
     }
 
+    if (query && collected && !forceFinal && !madeNoProgress && !readQueryDenied && !queryFailed) {
+      const pending = query.hint();
+      messages.push({
+        role: 'system',
+        content: pending
+          ? '还有缺项，继续调用 ssh_run，只查以下项目，command 中不含中文括号说明。\n' + pending
+          : '检查项已取得本轮结果，请按实测值总结。只读查询无需切换权限，不要输出内部历史标记。',
+      });
+    }
+    if (readQueryDenied && !forceFinal && !madeNoProgress) {
+      messages.push({
+        role: 'system',
+        content: '本批中被策略拒绝的命令没有执行。若仍需查询，请用独立的只读工具调用，每个 command 只填一条命令。禁止拼接命令或提升权限。若不能继续，明确列出未取得的结果后结束。',
+      });
+    }
     if (madeNoProgress) {
       messages.push({
         role: 'user',

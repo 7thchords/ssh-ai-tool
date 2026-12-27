@@ -106,6 +106,7 @@ export interface Turn {
   status: 'running' | 'done' | 'error' | 'cancelled';
   error?: string;
   userText: string;
+  missing?: string[];
   events: TurnEvent[];
 }
 

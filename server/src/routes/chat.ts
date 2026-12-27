@@ -330,6 +330,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     sseSend(reply, 'meta', {
       type: 'meta',
       runId: run.id,
+      startedAt: run.startedAt,
       sessionId: session.id,
       mode,
       permission,
@@ -342,7 +343,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
 
     let finalText = '';
     try {
-      const context = prepareHistory(session, historyEntries);
+      const context = prepareHistory(session, historyEntries, provider.supportsTools);
       for await (const event of runAgent({
         runId: run.id,
         targets,
@@ -403,7 +404,10 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
           ctx.store.save();
         },
       })) {
-        if (event.type === 'final') finalText = event.content;
+        if (event.type === 'final') {
+          finalText = event.content;
+          if (event.missing?.length) turn.missing = event.missing;
+        }
         sseSend(reply, event.type, event);
       }
       run.status = 'done';
@@ -443,7 +447,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
       ctx.store.save();
 
       activeRuns.delete(run.id);
-      sseSend(reply, 'done', { type: 'done', runId: run.id, status: run.status });
+      sseSend(reply, 'done', { type: 'done', runId: run.id, status: run.status, endedAt: run.endedAt });
       if (!reply.raw.writableEnded) reply.raw.end();
       if (run.status === 'done') scheduleHistory(session);
     }

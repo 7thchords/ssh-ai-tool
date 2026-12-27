@@ -1,5 +1,5 @@
 :root {
-  --bg: #0a0c10;
+  --bg: #0f1115;
   --panel: #11151b;
   --panel-2: #151a22;
   --border: #232b36;
@@ -57,7 +57,7 @@ body {
 .sidebar {
   width: 226px;
   flex: 0 0 226px;
-  background: linear-gradient(180deg, #0d1117 0%, #0a0c10 100%);
+  background: linear-gradient(180deg, #1b1f27 0%, #191c23 100%);
   border-right: 1px solid var(--border-soft);
   display: flex;
   flex-direction: column;
@@ -121,6 +121,29 @@ body {
   cursor: pointer;
 }
 
+.nav .nav-item {
+  font-weight: 700;
+}
+
+:root:not([data-theme='light']) .nav .nav-item,
+:root:not([data-theme='light']) .theme-toggle {
+  color: #f3f6fb;
+}
+
+:root:not([data-theme='light']) .conversation-row,
+:root:not([data-theme='light']) .conversation-label {
+  color: #dce4ef;
+}
+
+:root:not([data-theme='light']) .nav .nav-item:is(:hover, .active),
+:root:not([data-theme='light']) .conversation-row:is(:hover, :focus-within, .selected) {
+  color: #fff;
+}
+
+:root:not([data-theme='light']) .sidebar .nav-icon {
+  opacity: 1;
+}
+
 .nav-item:hover {
   background: #141a22;
   color: var(--text);
@@ -157,14 +180,16 @@ body {
 
 .new-conversation span { color: var(--accent); font-size: 16px; line-height: 1; }
 .conversation-label, .conversation-empty {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
-  padding: 14px 10px 6px;
+  padding: 18px 10px 10px;
 }
-.conversation-empty { padding-top: 6px; line-height: 1.6; }
+.conversation-empty { font-size: 12px; padding-block: 6px; line-height: 1.6; }
 .conversation-list { min-height: 0; overflow-y: auto; }
 .conversation-row {
   display: flex;
+  font-size: 13px;
+  height: calc(1lh + 14px);
   align-items: center;
   border-radius: 8px;
   color: var(--muted);
@@ -183,11 +208,12 @@ body {
   white-space: nowrap;
   text-overflow: ellipsis;
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 18px;
   color: inherit;
   background: transparent;
   border: 0;
-  padding: 9px 0 9px 10px;
+  padding: 0 0 0 10px;
 }
 .conversation-row .icon-btn { margin-right: 4px; opacity: 0.6; }
 .conversation-row:hover .icon-btn, .conversation-row:focus-within .icon-btn { opacity: 1; }
@@ -405,7 +431,7 @@ button.machine-tags-add:hover { background: var(--accent-soft); }
 .sidebar-foot {
   margin-top: auto;
   padding: 10px 8px 0;
-  color: #5d6675;
+  color: #aebacc;
   font-size: 10.5px;
   display: flex;
   align-items: center;
@@ -1043,7 +1069,7 @@ tbody tr:hover {
   gap: 16px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--border-soft);
-  background: rgba(13, 17, 23, 0.7);
+  background: rgba(18, 22, 28, 0.7);
   backdrop-filter: blur(8px);
   flex-wrap: wrap;
 }
@@ -1133,6 +1159,22 @@ tbody tr:hover {
   background: rgba(240, 168, 60, 0.08);
 }
 
+:root {
+  --chat-command-bg: #262626;
+  --chat-output-bg: #1c1c1c;
+  --chat-code-border: #3c3c3c;
+  --chat-code-fg: #e6e6e6;
+  --chat-code-meta: #b4b4b4;
+}
+
+:root[data-theme='light'] {
+  --chat-command-bg: #ededed;
+  --chat-output-bg: #f6f6f6;
+  --chat-code-border: #dcdcdc;
+  --chat-code-fg: #262626;
+  --chat-code-meta: #606060;
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;
@@ -1170,7 +1212,23 @@ tbody tr:hover {
   word-break: break-word;
 }
 
+.msg.user {
+  align-items: flex-end;
+  /* Together with the 16px message gap, leave 72px below the question footer. */
+  margin-bottom: 56px;
+}
+
+.msg.user > .msg-meta {
+  max-width: 100%;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
 .msg.user .msg-body {
+  width: fit-content;
+  max-width: 75%;
+  overflow-wrap: anywhere;
   background: #151d29;
   border: 1px solid #22304a;
   border-radius: 12px;
@@ -1179,7 +1237,8 @@ tbody tr:hover {
 }
 
 .msg.assistant .msg-body {
-  padding: 2px 2px 2px 0;
+  min-width: 0;
+  padding: 2px 0;
   color: #dfe6f0;
   white-space: normal;
 }
@@ -1256,9 +1315,9 @@ tbody tr:hover {
 .markdown-body code {
   font-family: var(--mono);
   font-size: 0.9em;
-  color: #cfe0ff;
-  background: #141d2b;
-  border: 1px solid #2a3a50;
+  color: var(--chat-code-fg);
+  background: var(--chat-command-bg);
+  border: 1px solid var(--chat-code-border);
   border-radius: 5px;
   padding: 1px 5px;
   white-space: pre-wrap;
@@ -1267,8 +1326,8 @@ tbody tr:hover {
 .markdown-body pre {
   margin: 0.7em 0 0.9em;
   padding: 12px 14px;
-  background: #0e1622;
-  border: 1px solid #2a394e;
+  background: var(--chat-command-bg);
+  border: 1px solid var(--chat-code-border);
   border-radius: 10px;
   overflow-x: auto;
   max-width: 100%;
@@ -1282,7 +1341,7 @@ tbody tr:hover {
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: #dbe7f5;
+  color: var(--chat-code-fg);
   font-size: 12.5px;
   line-height: 1.65;
   white-space: pre;
@@ -1291,9 +1350,9 @@ tbody tr:hover {
 
 .markdown-body .code-block {
   margin: 0.7em 0 0.9em;
-  border: 1px solid #2a394e;
+  border: 1px solid var(--chat-code-border);
   border-radius: 10px;
-  background: #0e1622;
+  background: var(--chat-command-bg);
   overflow: hidden;
 }
 
@@ -1310,9 +1369,9 @@ tbody tr:hover {
   justify-content: space-between;
   gap: 10px;
   padding: 5px 9px 5px 12px;
-  background: #141d2b;
-  border-bottom: 1px solid #2a394e;
-  color: #8a94a6;
+  background: var(--chat-output-bg);
+  border-bottom: 1px solid var(--chat-code-border);
+  color: var(--chat-code-meta);
   font-family: var(--mono);
   font-size: 11px;
 }
@@ -1323,10 +1382,10 @@ tbody tr:hover {
 }
 
 .code-copy {
-  border: 1px solid var(--border);
+  border: 1px solid var(--chat-code-border);
   border-radius: 5px;
   background: transparent;
-  color: var(--muted);
+  color: var(--chat-code-meta);
   padding: 2px 8px;
   font-family: inherit;
   font-size: 11px;
@@ -1335,8 +1394,8 @@ tbody tr:hover {
 }
 
 .code-copy:hover {
-  color: var(--text);
-  background: var(--panel-2);
+  color: var(--chat-code-fg);
+  background: var(--chat-command-bg);
 }
 
 .streaming-dot {
@@ -1362,8 +1421,8 @@ tbody tr:hover {
 /* tool card */
 
 .tool-card {
-  border: 1px solid var(--border);
-  background: var(--panel);
+  border: 1px solid var(--chat-code-border);
+  background: var(--chat-command-bg);
   border-radius: 10px;
   padding: 10px 12px;
 }
@@ -1383,16 +1442,6 @@ tbody tr:hover {
 
 .tool-card.stopped {
   border-color: rgba(240, 168, 60, 0.35);
-}
-
-.tool-approval {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 9px;
-  padding-top: 9px;
-  border-top: 1px solid var(--border-soft);
 }
 
 .tool-head {
@@ -1441,7 +1490,7 @@ tbody tr:hover {
 .tool-cmd {
   font-family: var(--mono);
   font-size: 12.5px;
-  color: #d8e3f5;
+  color: var(--chat-code-fg);
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1452,16 +1501,16 @@ tbody tr:hover {
 .tool-body {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px solid var(--border-soft);
+  border-top: 1px solid var(--chat-code-border);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
 .tool-command {
   margin: 0;
-  background: #0a0d12;
-  border: 1px solid var(--border-soft);
+  background: var(--chat-command-bg);
+  border: 1px solid var(--chat-code-border);
   border-radius: 7px;
   padding: 9px 11px;
   font-family: var(--mono);
@@ -1469,7 +1518,7 @@ tbody tr:hover {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
-  color: #cfe0ff;
+  color: var(--chat-code-fg);
 }
 
 .tool-output-block {
@@ -1480,15 +1529,15 @@ tbody tr:hover {
 
 .tool-output-meta {
   font-size: 11px;
-  color: var(--muted);
+  color: var(--chat-code-meta);
 }
 
 .tool-output {
   margin: 0;
   max-height: 340px;
   overflow: auto;
-  background: #0a0d12;
-  border: 1px solid var(--border-soft);
+  background: var(--chat-output-bg);
+  border: 1px solid var(--chat-code-border);
   border-radius: 7px;
   padding: 10px 12px;
   font-family: var(--mono);
@@ -1496,19 +1545,52 @@ tbody tr:hover {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  color: #c8d3e2;
+  color: var(--chat-code-fg);
 }
 
-.tool-running {
+.question-footer,
+.round-summary {
   font-size: 12px;
-  color: var(--muted);
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
 }
 
-.thinking {
-  border: 1px solid var(--border-soft);
-  background: rgba(255, 255, 255, 0.012);
-  border-radius: 10px;
-  overflow: hidden;
+.question-footer {
+  gap: 4px;
+}
+
+.icon-btn.copy-message {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  font: inherit;
+  line-height: 1.2;
+}
+
+.copy-message span:empty {
+  display: none;
+}
+
+.round-summary {
+  justify-content: center;
+  flex-wrap: wrap;
+  text-align: center;
+  gap: 4px 10px;
+  margin: 0 auto 14px;
+}
+
+.round-summary time {
+  white-space: nowrap;
+}
+
+.round-summary time::before {
+  content: '';
+  display: inline-block;
+  height: 0.85em;
+  margin-right: 10px;
+  border-left: 1px solid var(--border);
+  vertical-align: -0.05em;
 }
 
 .thinking-head {
@@ -1516,12 +1598,12 @@ tbody tr:hover {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 9px 12px;
+  padding: 0 0 4px;
   border: 0;
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
@@ -1560,17 +1642,70 @@ tbody tr:hover {
 }
 
 .thinking-body {
-  border-top: 1px solid var(--border-soft);
-  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+  padding: 6px 0 4px 20px;
+  font-size: 12px;
 }
 
-.tool-body .tool-approval {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
+.thinking-body .markdown-body {
+  font-size: 12px;
+}
+
+.thinking-body .markdown-body :is(code, pre, .code-block, .code-block-head) {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.thinking-body .markdown-body pre code {
+  font-size: 11.5px;
+}
+
+.thought-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 11.5px;
+  line-height: 1.65;
+}
+
+.thought-machine {
+  max-width: 26%;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.thought-line code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--chat-code-fg);
+}
+
+.thought-line .badge {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+.thought-pending {
+  color: var(--warn);
+}
+
+.thought-failed {
+  color: var(--danger);
+}
+
+.tool-approval {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 /* approval card */
@@ -2461,7 +2596,7 @@ tbody tr:hover {
 }
 
 :root[data-theme='light'] .sidebar {
-  background: linear-gradient(180deg, #ffffff 0%, #f5f7fb 100%);
+  background: linear-gradient(180deg, #f5f9ff 0%, #edf4ff 100%);
 }
 
 :root[data-theme='light'] .nav-item:hover {
@@ -2470,6 +2605,14 @@ tbody tr:hover {
 
 :root[data-theme='light'] .nav-item.active {
   color: #1d4ed8;
+}
+
+:root[data-theme='light'] .conversation-row {
+  color: #111827;
+}
+
+:root[data-theme='light'] .conversation-row:is(:hover, :focus-within, .selected) {
+  color: #000;
 }
 
 :root[data-theme='light'] .sidebar-foot {
@@ -2685,65 +2828,13 @@ tbody tr:hover {
   color: #0f172a;
 }
 
-:root[data-theme='light'] .markdown-body code {
-  color: #1d4ed8;
-  background: #eef3fa;
-  border-color: #dbe4f0;
-}
-
-:root[data-theme='light'] .markdown-body pre {
-  background: #f3f6fb;
-  border-color: #dbe4f0;
-}
-
-:root[data-theme='light'] .markdown-body pre code {
-  color: #1f2937;
-}
-
-:root[data-theme='light'] .markdown-body .code-block {
-  background: #f3f6fb;
-  border-color: #dbe4f0;
-}
-
-:root[data-theme='light'] .code-block-head {
-  background: #eef3fa;
-  border-bottom-color: #dbe4f0;
-  color: #64748b;
-}
-
-:root[data-theme='light'] .code-copy {
-  background: #ffffff;
-  border-color: #dbe4f0;
-  color: #475569;
-}
-
-:root[data-theme='light'] .code-copy:hover {
-  background: #f4f6fa;
-  color: #0f172a;
-}
-
 :root[data-theme='light'] .tool-name {
   color: #1d4ed8;
   background: rgba(37, 99, 235, 0.08);
 }
 
-:root[data-theme='light'] .tool-cmd {
-  color: #334155;
-}
-
 :root[data-theme='light'] .tool-head:hover .tool-cmd {
   color: #0f172a;
-}
-
-:root[data-theme='light'] .tool-command,
-:root[data-theme='light'] .tool-output {
-  background: #f6f8fb;
-  border-color: #e0e7f0;
-  color: #1f2937;
-}
-
-:root[data-theme='light'] .thinking {
-  background: #fbfcfe;
 }
 
 :root[data-theme='light'] .thinking-head:hover {

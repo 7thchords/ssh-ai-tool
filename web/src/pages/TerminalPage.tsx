@@ -3,21 +3,27 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import './terminal.css';
+import { FileTransfer, TransferIcon, type Indicator, type Display } from './FileTransfer';
 import { attachEditorHistory } from './editorHistory';
 import { api } from '../api';
 import { Modal } from '../components/Modal';
 import type { Machine } from '../types';
+import { machineLabel } from '../machineLabel';
 
 interface Tab {
   id: string;
   machine: Machine;
   ip: string;
+  session?: string;
+  files?: Display;
+  indicator?: Indicator;
 }
 
-function TerminalPane({ tab, visible, onReady, onExit }: {
+function TerminalPane({ tab, visible, onReady, onExit, blocked }: {
   tab: Tab;
   visible: boolean;
-  onReady: (id: string, ip: string) => void;
+  blocked: boolean;
+  onReady: (id: string, ip: string, session?: string) => void;
   onExit: (id: string) => void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
@@ -73,7 +79,7 @@ function TerminalPane({ tab, visible, onReady, onExit }: {
       const message = JSON.parse(data);
       if (message.type === 'ready') {
         term.options.disableStdin = false;
-        onReady(id, message.ip || machine.host);
+        onReady(id, message.ip || machine.host, message.sessionId);
         setStatus('');
         if (element.clientWidth) term.focus();
       } else if (message.type === 'exited') {
@@ -87,6 +93,7 @@ function TerminalPane({ tab, visible, onReady, onExit }: {
       if (disposed) return;
       term.options.disableStdin = true;
       setStatus(reason);
+      onReady(id, machine.host);
       setDisconnected(true);
     };
     term.onResize(({ rows, cols }) => {
@@ -151,11 +158,11 @@ function TerminalPane({ tab, visible, onReady, onExit }: {
   }, [machine, id, attempt, onReady, onExit]);
 
   useEffect(() => {
-    if (visible) terminal.current?.focus();
-  }, [visible]);
+    if (visible && !blocked) terminal.current?.focus();
+  }, [visible, blocked]);
 
   return (
-    <section className="terminal-pane" hidden={!visible}>
+    <section className="terminal-pane" hidden={!visible} ref={node => { node?.toggleAttribute('inert', blocked); }}>
       <div ref={screen} className="terminal-screen" />
       {(status || clipboardError) && (
         <div className="terminal-notice" role="status">
@@ -196,7 +203,7 @@ function ConnectionPicker({ onOpen, onClose, onManage }: {
           !visible.length && <p className="muted">没有匹配的机器</p>}
         {visible?.map((m) => (
           <button key={m.id} className="ssh-choice" disabled={!m.sshAccount} onClick={() => onOpen(m)}>
-            <span><strong>{m.name}</strong> · {m.host}</span>
+            <span><strong>{machineLabel(m.name, m.host)}</strong></span>
             <span className="muted">{m.sshAccount || '请在机器编辑页配置 SSH 连接账号'}</span>
           </button>
         ))}
@@ -220,12 +227,24 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
     setSessions(({ tabs }) => ({ tabs: [...tabs, { id, machine, ip: machine.host }], current: id }));
     setPicking(false);
   };
-  const onReady = useCallback((id: string, ip: string) => {
+  const onReady = useCallback((id: string, ip: string, session?: string) => {
     setSessions(({ tabs, current }) => ({
-      tabs: tabs.map((item) => item.id === id ? { ...item, ip } : item),
+      tabs: tabs.map((item) => item.id === id ? { ...item, ip, session, files: undefined, indicator: undefined } : item),
       current,
     }));
   }, []);
+  const update = useCallback((id: string, patch: Partial<Tab>, select = false) => {
+    setSessions(state => ({
+      tabs: state.tabs.map(tab => tab.id === id ? { ...tab, ...patch } : tab),
+      current: select ? id : state.current,
+    }));
+  }, []);
+  const indicator = useCallback((session: string, icon: Indicator) => {
+    setSessions(state => ({
+      ...state, tabs: state.tabs.map(tab => tab.session === session && tab.files ? { ...tab, indicator: icon } : tab),
+    }));
+  }, []);
+  const modal = tabs.find(t => t.id === current)?.files === 'open';
   const close = useCallback((id: string) => {
     setSessions((state) => {
       const index = state.tabs.findIndex((tab) => tab.id === id);
@@ -246,14 +265,14 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
           <button className="btn primary home-new-conversation" onClick={() => setPicking(true)}>＋ 新建 SSH 连接</button>
         </div>
       ) : (
-        <div className="terminal-bar">
+        <div className="terminal-bar" ref={node => { node?.toggleAttribute('inert', modal); }}>
           <div className="terminal-tabs">
             {tabs.map((tab) => (
               <div key={tab.id} ref={current === tab.id ? selected : undefined}
                 className={'terminal-tab' + (current === tab.id ? ' selected' : '')}>
                 <button className="terminal-label" aria-pressed={current === tab.id}
-                  title={tab.machine.sshAccount + '@' + tab.ip} onClick={() => setSessions((state) => ({ ...state, current: tab.id }))}>
-                  {tab.machine.name} · {tab.ip}
+                  title={machineLabel(tab.machine.name, tab.ip) + ' · ' + tab.machine.sshAccount} onClick={() => setSessions((state) => ({ ...state, current: tab.id }))}>
+                  {machineLabel(tab.machine.name, tab.ip)}
                 </button>
                 <button title="复制连接" aria-label="复制连接" onClick={() => open(tab.machine)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -261,7 +280,18 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
                     <path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v2" />
                   </svg>
                 </button>
-                <button className="terminal-close" title="关闭连接" aria-label="关闭连接" onClick={() => close(tab.id)}>×</button>
+                <button id={'files-' + tab.session} title="文件传输" aria-label="文件传输" disabled={!tab.session}
+                  className={'ft-trigger ' + (tab.files ? tab.indicator?.state || 'idle' : '')}
+                  onClick={() => update(tab.id, { files: 'open' }, true)}>
+                  <TransferIcon indicator={tab.indicator} />
+                </button>
+                <button className="terminal-close" title="关闭连接" aria-label="关闭连接" onClick={async () => {
+                  if (tab.session && tab.files && await window.sshFiles?.request(tab.session, 'close', {}) === false) {
+                    if (!window.confirm('仍有文件正在传输。取消任务并关闭此 SSH 连接？')) return;
+                    await window.sshFiles?.request(tab.session, 'close', { force: true });
+                  }
+                  close(tab.id);
+                }}>×</button>
               </div>
             ))}
           </div>
@@ -269,7 +299,13 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
         </div>
       )}
       {tabs.map((tab) => (
-        <TerminalPane key={tab.id} tab={tab} visible={active && current === tab.id} onReady={onReady} onExit={close} />
+        <TerminalPane key={tab.id} tab={tab} visible={active && current === tab.id} onReady={onReady} onExit={close} blocked={modal} />
+      ))}
+      {tabs.map(tab => tab.session && tab.files && (
+        <FileTransfer key={tab.session} session={tab.session} machine={machineLabel(tab.machine.name, tab.ip)}
+          account={tab.machine.sshAccount || ''} visible={active && current === tab.id} minimized={tab.files === 'minimized'}
+          onMode={mode => update(tab.id, mode === 'closed' ? { files: undefined, indicator: undefined } : { files: mode })}
+          onIndicator={indicator} />
       ))}
       {picking && <ConnectionPicker onOpen={open} onClose={() => setPicking(false)}
         onManage={() => { setPicking(false); onManage(); }} />}
