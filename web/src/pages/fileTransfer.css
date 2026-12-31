@@ -1,10 +1,5 @@
 .terminal-page { position: relative; isolation: isolate; min-width: 0; }
-.terminal-bar .ft-trigger { position: relative; }
-.terminal-bar .ft-trigger:disabled { opacity: .42; cursor: default; }
-.terminal-bar .ft-trigger.idle { color: var(--accent); }
-.terminal-bar .ft-trigger.busy { color: var(--ok); }
-.terminal-bar .ft-trigger.failed { color: var(--danger); }
-.terminal-bar .ft-trigger.busy svg { overflow: visible; }
+.terminal-tools .ft-trigger.busy svg { overflow: visible; }
 .ft-shade, .ft-confirm {
   position: absolute;
   inset: 0;

@@ -3,7 +3,9 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import './terminal.css';
-import { FileTransfer, TransferIcon, type Indicator, type Display } from './FileTransfer';
+import { TerminalTools } from './TerminalTools';
+import type { SshChats } from './useSshChats';
+import { FileTransfer, type Indicator, type Display } from './FileTransfer';
 import { attachEditorHistory } from './editorHistory';
 import { api } from '../api';
 import { Modal } from '../components/Modal';
@@ -212,7 +214,8 @@ function ConnectionPicker({ onOpen, onClose, onManage }: {
   );
 }
 
-export default function TerminalPage({ active, onManage }: { active: boolean; onManage: () => void }) {
+export default function TerminalPage({ active, onManage, chats }: { active: boolean; onManage: () => void; chats: SshChats }) {
+  const { detach } = chats;
   const [{ tabs, current }, setSessions] = useState<{ tabs: Tab[]; current: string }>({ tabs: [], current: '' });
   const [picking, setPicking] = useState(false);
   const selected = useRef<HTMLDivElement>(null);
@@ -246,6 +249,7 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
   }, []);
   const modal = tabs.find(t => t.id === current)?.files === 'open';
   const close = useCallback((id: string) => {
+    detach(id);
     setSessions((state) => {
       const index = state.tabs.findIndex((tab) => tab.id === id);
       if (index < 0) return state;
@@ -256,7 +260,7 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
         current: state.current === id ? neighbor?.id ?? '' : state.current,
       };
     });
-  }, []);
+  }, [detach]);
 
   return (
     <div className="terminal-page">
@@ -280,11 +284,6 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
                     <path d="M5 16H4a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2h10a1 1 0 0 1 1 1v2" />
                   </svg>
                 </button>
-                <button id={'files-' + tab.session} title="文件传输" aria-label="文件传输" disabled={!tab.session}
-                  className={'ft-trigger ' + (tab.files ? tab.indicator?.state || 'idle' : '')}
-                  onClick={() => update(tab.id, { files: 'open' }, true)}>
-                  <TransferIcon indicator={tab.indicator} />
-                </button>
                 <button className="terminal-close" title="关闭连接" aria-label="关闭连接" onClick={async () => {
                   if (tab.session && tab.files && await window.sshFiles?.request(tab.session, 'close', {}) === false) {
                     if (!window.confirm('仍有文件正在传输。取消任务并关闭此 SSH 连接？')) return;
@@ -300,6 +299,11 @@ export default function TerminalPage({ active, onManage }: { active: boolean; on
       )}
       {tabs.map((tab) => (
         <TerminalPane key={tab.id} tab={tab} visible={active && current === tab.id} onReady={onReady} onExit={close} blocked={modal} />
+      ))}
+      {tabs.map(tab => (
+        <TerminalTools key={tab.id} tabId={tab.id} session={tab.session} visible={active && current === tab.id}
+          files={tab.files} indicator={tab.indicator} openFiles={() => update(tab.id, { files: 'open' })}
+          chats={chats} chat={chats.entries.find(entry => entry.tabId === tab.id)} />
       ))}
       {tabs.map(tab => tab.session && tab.files && (
         <FileTransfer key={tab.session} session={tab.session} machine={machineLabel(tab.machine.name, tab.ip)}

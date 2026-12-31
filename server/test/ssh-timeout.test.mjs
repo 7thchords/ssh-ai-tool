@@ -167,7 +167,7 @@ try {
   const app = Fastify();
   const target = { ...machine, credentialRoId: credential.id, hostFingerprint: undefined };
   registerTerminal(app, {
-    store: { data: { machines: [target], credentials: [credential] }, save() {} },
+    store: { data: { machines: [target], credentials: [credential], sessions: [], providers: [], turns: [] }, save() {} },
     secrets: { get: () => 'test' },
   });
   const origin = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -198,9 +198,17 @@ try {
     assert.deepEqual(terminalTypes.slice(-2), ['linux', 'linux']);
     assert.equal(duplicate.type, 'ready');
     assert.equal(connections, baseline + 2);
+    const openChat = ({ sessionId }) => app.inject({ method: 'POST', url: '/api/terminal/' + sessionId + '/chat' });
+    const chat = (await openChat(ready)).json().session;
+    assert.deepEqual(chat.sshTarget, { machineId: target.id, host: target.host, port: target.port });
+    assert.equal((await openChat(ready)).json().session.id, chat.id, 'reopening reuses one chat');
+    const otherChat = (await openChat(duplicate)).json().session;
+    assert.notEqual(otherChat.id, chat.id, 'duplicate terminals own independent chats');
     const logout = next(first, 'message');
     first.send(Buffer.from('exit\r'));
     assert.deepEqual(JSON.parse((await logout)[0].toString()), { type: 'exited', code: 0 });
+    assert.equal((await openChat(ready)).statusCode, 409, 'logout invalidates the terminal binding');
+    assert.equal((await openChat(duplicate)).json().session.id, otherChat.id);
     const echo = next(second, 'message');
     second.send(Buffer.from('hello'));
     assert.equal((await echo)[0].toString(), 'hello');

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { animateDock } from './animateDock';
 import './fileTransfer.css';
 
 type Item = { name: string; dir?: boolean; size?: number; link?: boolean };
@@ -357,18 +358,8 @@ export function FileTransfer({ session, machine, account, visible, minimized, on
       window.clearTimeout(timer);
     };
   }, [sync]);
-  const animate = useCallback((out: boolean) => {
-    const box = dialog.current;
-    const trigger = document.getElementById('files-' + session);
-    if (!box || !trigger || !box.clientWidth || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const b = box.getBoundingClientRect();
-    const icon = trigger.getBoundingClientRect();
-    const dx = icon.left + icon.width / 2 - b.left - b.width / 2;
-    const dy = icon.top + icon.height / 2 - b.top - b.height / 2;
-    const tiny = { transform: 'translate(' + dx + 'px,' + dy + 'px) scale(.035)', opacity: .1 };
-    const full = { transform: 'none', opacity: 1 };
-    return box.animate(out ? [full, tiny] : [tiny, full], { duration: 210, easing: 'cubic-bezier(.22,.72,.22,1)' });
-  }, [session]);
+  const animate = useCallback((out: boolean) =>
+    animateDock(dialog.current, document.getElementById('files-' + session), out), [session]);
   useLayoutEffect(() => {
     if (!visible || minimized) return;
     dialog.current?.focus({ preventScroll: true });

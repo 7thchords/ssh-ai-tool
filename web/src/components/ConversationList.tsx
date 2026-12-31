@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import type { LiveChat } from '../pages/useSshChats';
 import type { SessionRecord } from '../types';
 import { Modal } from './Modal';
 
@@ -7,6 +8,7 @@ const RECENT_COUNT = 6;
 
 interface Props {
   current?: string;
+  live: LiveChat[];
   locked: boolean;
   onReturn?: () => void;
   revision: number;
@@ -14,7 +16,7 @@ interface Props {
   onDelete: (id: string) => void;
 }
 
-export function ConversationList({ current, locked, revision, onOpen, onDelete, onReturn }: Props) {
+export function ConversationList({ current, live, locked, revision, onOpen, onDelete, onReturn }: Props) {
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState<SessionRecord>();
@@ -63,6 +65,7 @@ export function ConversationList({ current, locked, revision, onOpen, onDelete, 
     }
   };
 
+  const activity = new Map(live.map(chat => [chat.session.id, chat.activity]));
   const visible = expanded ? sessions : sessions.slice(0, RECENT_COUNT);
   const selected = sessions.find((item) => item.id === current);
   if (!expanded && selected && !visible.includes(selected)) visible[RECENT_COUNT - 1] = selected;
@@ -85,7 +88,9 @@ export function ConversationList({ current, locked, revision, onOpen, onDelete, 
         ) : sessions.length === 0 ? <div className="conversation-empty">发送首条消息后保存在这里</div> : null}
         {visible.map((item) => (
           <div key={item.id} className={`conversation-row ${current === item.id ? 'selected' : ''}`}>
-            <button className="conversation-title" onClick={() => onOpen(item)} disabled={locked}
+            {activity.get(item.id) === 'approval' && <span className="ssh-activity approval" title="等待命令确认" />}
+            {activity.get(item.id) === 'running' && <span className="ssh-activity running" title="正在执行" />}
+            <button className="conversation-title" onClick={() => onOpen(item)} disabled={locked && !activity.has(item.id)}
               aria-current={current === item.id ? 'page' : undefined}
               title={`${item.title}\n${item.machineName ?? ''} · ${new Date(item.updatedAt).toLocaleString()}`}>
               {item.title}

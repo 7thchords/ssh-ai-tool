@@ -3,10 +3,11 @@ import { createConnection, type Socket } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import { Client, type ClientChannel } from 'ssh2';
 import { WebSocket, WebSocketServer } from 'ws';
-import { resolveAccount, type AppContext } from '../context.js';
+import { resolveAccount, type AppContext, type TerminalBinding } from '../context.js';
 import { fingerprintOf, sshOptions } from '../ssh/manager.js';
+import { registerTerminalChats } from './chat.js';
 
-function serveTerminal(ws: WebSocket, ctx: AppContext, sessions: Map<string, Client>) {
+function serveTerminal(ws: WebSocket, ctx: AppContext, sessions: Map<string, Client>, bindings: Map<string, TerminalBinding>) {
   const client = new Client();
   const sessionId = randomUUID();
   let socket: Socket | undefined;
@@ -20,6 +21,7 @@ function serveTerminal(ws: WebSocket, ctx: AppContext, sessions: Map<string, Cli
     if (closed) return;
     closed = true;
     sessions.delete(sessionId);
+    bindings.delete(sessionId);
     client.emit('terminal-ended');
     clearTimeout(timer);
     if (ws.readyState === WebSocket.OPEN) {
@@ -93,6 +95,7 @@ function serveTerminal(ws: WebSocket, ctx: AppContext, sessions: Map<string, Cli
           shell.on('drain', () => ws.resume());
           shell.setWindow(rows, cols, 0, 0);
           sessions.set(sessionId, client);
+          bindings.set(sessionId, { machineId: machine.id, host: request.host, port: request.port });
           ws.send(JSON.stringify({ type: 'ready', sessionId, ip: socket?.remoteAddress }));
           shell.on('data', output);
           shell.stderr.on('data', output);
@@ -125,6 +128,8 @@ function serveTerminal(ws: WebSocket, ctx: AppContext, sessions: Map<string, Cli
 
 export function registerTerminal(app: FastifyInstance, ctx: AppContext) {
   const sessions = new Map<string, Client>();
+  const bindings = new Map<string, TerminalBinding>();
+  registerTerminalChats(app, ctx, bindings);
   const terminals = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   app.server.on('upgrade', (request, socket, head) => {
     const { host, origin } = request.headers;
@@ -133,7 +138,7 @@ export function registerTerminal(app: FastifyInstance, ctx: AppContext) {
       socket.destroy();
       return;
     }
-    terminals.handleUpgrade(request, socket, head, (ws) => serveTerminal(ws, ctx, sessions));
+    terminals.handleUpgrade(request, socket, head, (ws) => serveTerminal(ws, ctx, sessions, bindings));
   });
   app.addHook('preClose', async () => {
     for (const ws of terminals.clients) ws.terminate();

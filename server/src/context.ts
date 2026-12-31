@@ -1,9 +1,18 @@
 import type { SecretStore } from './secrets.js';
 import type { SshManager } from './ssh/manager.js';
 import type { Store } from './store.js';
-import type { Credential, Machine, Mode } from './types.js';
+import type { Credential, Machine, Mode, Session } from './types.js';
+
+export interface TerminalBinding {
+  machineId: string;
+  host: string;
+  port: number;
+  draft?: Session;
+  chatId?: string;
+}
 
 export interface AppContext {
+  terminalBindings?: Map<string, TerminalBinding>;
   store: Store;
   secrets: SecretStore;
   ssh: SshManager;

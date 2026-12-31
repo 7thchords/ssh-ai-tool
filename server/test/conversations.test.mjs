@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { cpuSampler, memoryUsage } from '../dist/agent/measurements.js';
 import Fastify from 'fastify';
 import { registerMachineRoutes } from '../dist/routes/machines.js';
-import { registerChatRoutes } from '../dist/routes/chat.js';
+import { registerChatRoutes, registerTerminalChats } from '../dist/routes/chat.js';
 import { conversationHistory, prepareHistory } from '../dist/agent/memory.js';
 
 {
@@ -154,6 +154,8 @@ async function request(method, url, payload, status = 200) {
 }
 
 try {
+  const connections = new Map();
+  registerTerminalChats(app, ctx, connections);
   await registerMachineRoutes(app, ctx);
   await registerChatRoutes(app, ctx);
   const machine = { name: 'node', host: 'test.invalid', credentialRoId: 'ro' };
@@ -559,6 +561,46 @@ try {
   assert.equal(recoveredTools[1].command, 'date');
   assert.equal(recoveredTools[1].exitCode, 0);
   simulateTimeout = false;
+  const terminal = { machineId: c.id, host: c.host, port: c.port };
+  connections.set('one', { ...terminal });
+  connections.set('two', { ...terminal });
+  const openChat = (id, status) => request('POST', '/api/terminal/' + id + '/chat', { machineId: b.id }, status);
+  const beforeOpen = await request('GET', '/api/sessions');
+  const ssh = (await openChat('one')).session;
+  assert.deepEqual(ssh.machineIds, [c.id]);
+  assert.deepEqual(ssh.sshTarget, terminal);
+  assert.equal((await openChat('one')).session.id, ssh.id);
+  const otherDraft = (await openChat('two')).session;
+  assert.notEqual(otherDraft.id, ssh.id);
+  assert.deepEqual(await request('GET', '/api/sessions'), beforeOpen, 'opening and reopening leave no history');
+  const sshPath = '/api/sessions/' + ssh.id;
+  const sshMessage = { sessionId: ssh.id, machineIds: [c.id], message: 'ssh-first-turn' };
+  await request('GET', sshPath, undefined, 404);
+  await request('POST', '/api/chat', { ...sshMessage, message: '   ' }, 400);
+  await request('POST', '/api/chat', { ...sshMessage, machineIds: [c.id, b.id] }, 409);
+  await request('POST', '/api/chat', { ...sshMessage, machineIds: [b.id] }, 409);
+  assert.deepEqual(await request('GET', '/api/sessions'), beforeOpen, 'rejected sends leave no history');
+  assert.equal(await request('POST', '/api/chat', sshMessage), ssh.id);
+  assert.equal(db.sessions.length, beforeOpen.length + 1);
+  assert.deepEqual(db.sessions.find(s => s.id === ssh.id).sshTarget, terminal);
+  await request('PUT', sshPath + '/machines', { machineIds: [b.id] }, 409);
+  assert.equal((await openChat('one')).turns.length, 1);
+  connections.delete('one');
+  await openChat('one', 409);
+  await request('POST', '/api/chat', { ...sshMessage, message: 'ssh-next-turn' });
+  const savedChat = await request('GET', sshPath);
+  assert.equal(savedChat.turns.length, 2);
+  assert.equal(savedChat.session.title, 'ssh-first-turn');
+  assert.ok(savedChat.turns.every(turn => turn.targets.length === 1 && turn.targets[0].machineId === c.id));
+  const boundMachine = db.machines.find(m => m.id === c.id);
+  boundMachine.host = 'changed.invalid';
+  await request('POST', '/api/chat', sshMessage, 409);
+  await openChat('two', 409);
+  boundMachine.host = terminal.host;
+  connections.delete('two');
+  await request('POST', '/api/chat', { ...sshMessage, sessionId: otherDraft.id }, 404);
+  assert.equal(db.sessions.length, beforeOpen.length + 1, 'no duplicate after resume or abandoned draft');
+  console.log('OK: SSH chat saved on first valid send only, scope locked, history continues after disconnect');
   console.log('OK: a timed-out command returns to the model and the next command completes');
   console.log('OK: repeated commands in full permission, repeated batches and denied-command loops');
   console.log('OK: complete short history, rolling persisted summaries, fallback, lookup isolation and removed-machine history');

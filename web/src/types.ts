@@ -67,6 +67,7 @@ export interface TargetInfo {
 
 export interface SessionRecord {
   id: string;
+  sshTarget?: { machineId: string; host: string; port: number };
   machineId?: string;
   machineIds?: string[];
   providerId: string;

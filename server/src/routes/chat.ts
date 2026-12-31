@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { setImmediate as waitForImmediate } from 'node:timers/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import type { AppContext } from '../context.js';
+import type { AppContext, TerminalBinding } from '../context.js';
 import { now, resolveAccount, secretKeyForProvider } from '../context.js';
 import { compactHistory, conversationHistory, lookupHistory, prepareHistory } from '../agent/memory.js';
 import { runAgent } from '../agent/loop.js';
@@ -64,6 +64,39 @@ function bindTarget(ctx: AppContext, original: Machine, mode: Mode): AgentTarget
       return live;
     },
   };
+}
+
+// Registered with the terminal service. Only a live, authenticated terminal
+// can create a bound conversation, and its target never comes from the UI.
+export function registerTerminalChats(app: FastifyInstance, ctx: AppContext, connections: Map<string, TerminalBinding>) {
+  ctx.terminalBindings = connections;
+  app.post<{ Params: { id: string } }>('/api/terminal/:id/chat', async (request, reply) => {
+    const terminal = connections.get(request.params.id);
+    if (!terminal) return reply.code(409).send({ error: 'SSH 连接已关闭，请重新连接' });
+    const { machineId, host, port } = terminal;
+    const db = ctx.store.data;
+    const machine = db.machines.find((m) => m.id === machineId);
+    if (!machine || machine.host !== host || machine.port !== port) {
+      return reply.code(409).send({ error: '机器地址已变更或机器已删除，请重新连接' });
+    }
+    const existing = db.sessions.find((s) => s.id === terminal.chatId);
+    if (existing) return { session: existing, turns: db.turns.filter((turn) => turn.sessionId === existing.id) };
+    // No database write on open. Disconnecting drops the binding and its unsent draft.
+    if (terminal.draft) return { session: terminal.draft, turns: [] };
+    const provider = db.providers.find((item) => item.isDefault) ?? db.providers[0];
+    const createdAt = now();
+    const session: Session = {
+      id: crypto.randomUUID(),
+      ...sessionMachines([machine]),
+      sshTarget: { machineId, host, port },
+      providerId: provider?.id ?? '',
+      title: 'SSH · ' + machine.name,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    terminal.draft = session;
+    return { session, turns: [] };
+  });
 }
 
 export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext): Promise<void> {
@@ -131,6 +164,7 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const { id } = request.params as { id: string };
     const session = ctx.store.data.sessions.find((s) => s.id === id);
     if (!session) return reply.code(404).send({ error: '对话不存在' });
+    if (session.sshTarget) return reply.code(409).send({ error: 'SSH 对话已绑定原机器，无法更换或增减机器' });
     if (running(id)) return reply.code(409).send({ error: '任务运行期间不能更换机器' });
     const { machineIds } = (request.body ?? {}) as { machineIds?: unknown };
     try {
@@ -215,9 +249,22 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     const ids = body.machineIds === undefined ? [body.machineId] : body.machineIds;
     if (!Array.isArray(ids) || !ids.length) return reply.code(400).send({ error: '请至少选择一台机器' });
     let session: Session | undefined;
+    let draftOwner: TerminalBinding | undefined;
     if (body.sessionId !== undefined) {
       session = ctx.store.data.sessions.find((item) => item.id === body.sessionId);
+      if (!session && typeof body.sessionId === 'string') {
+        draftOwner = Array.from(ctx.terminalBindings?.values() ?? []).find(t => t.draft?.id === body.sessionId);
+        session = draftOwner?.draft;
+      }
       if (!session) return reply.code(404).send({ error: '对话不存在，请新建对话' });
+      if (session.sshTarget) {
+        const target = session.sshTarget;
+        const machine = ctx.store.data.machines.find((m) => m.id === target.machineId);
+        if (ids.length !== 1 || ids[0] !== target.machineId || !machine ||
+            machine.host !== target.host || machine.port !== target.port) {
+          return reply.code(409).send({ error: 'SSH 对话仅限原机器和地址，请核对机器或重新建立 SSH 连接' });
+        }
+      }
       const allowed = session.machineIds ?? [session.machineId];
       if (ids.length !== allowed.length || !allowed.every((id) => ids.includes(id))) {
         return reply.code(409).send({ error: '对话的机器范围已变化，请重新打开对话核对' });
@@ -246,9 +293,11 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
 
     const snapshots = targets.map((target) => target.info);
     const single = snapshots.length === 1 ? snapshots[0] : undefined;
-    if (!session) {
+    // Create the conversation and its first turn together, only after validation.
+    if (!session || draftOwner) {
       session = {
-        id: crypto.randomUUID(),
+        id: session?.id ?? crypto.randomUUID(),
+        sshTarget: session?.sshTarget,
         ...sessionMachines(machines),
         requiresExplicitTarget: machines.length > 1,
         providerId: provider.id,
@@ -257,6 +306,10 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
         updatedAt: now(),
       };
       ctx.store.data.sessions.push(session);
+    }
+    if (session.sshTarget && session.title === 'SSH · ' + session.machineName &&
+        !ctx.store.data.turns.some((turn) => turn.sessionId === session.id)) {
+      session.title = message.replace(/\s+/g, ' ').slice(0, 60);
     }
     session.providerId = provider.id;
     session.updatedAt = now();
@@ -306,6 +359,10 @@ export async function registerChatRoutes(app: FastifyInstance, ctx: AppContext):
     };
     ctx.store.data.turns.push(turn);
     ctx.store.save();
+    if (draftOwner) {
+      draftOwner.chatId = session.id;
+      delete draftOwner.draft;
+    }
 
     reply.hijack();
     reply.raw.writeHead(200, {

@@ -53,6 +53,7 @@ export interface TargetInfo {
 
 export interface Session {
   id: string;
+  sshTarget?: { machineId: string; host: string; port: number };
   machineId?: string;
   machineIds?: string[];
   requiresExplicitTarget?: boolean;

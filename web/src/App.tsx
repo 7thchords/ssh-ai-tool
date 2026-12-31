@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { readTheme, saveTheme, type Theme } from './theme';
 import ChatPage from './pages/ChatPage';
+import { useSshChats } from './pages/useSshChats';
 import CredentialsPage from './pages/CredentialsPage';
 import IssuesPage from './pages/IssuesPage';
 import MachinesPage from './pages/MachinesPage';
@@ -60,6 +61,8 @@ export default function App() {
   const [sidebar, setSidebar] = useState<HTMLDivElement | null>(null);
   const [view, setView] = useState<View>('chat');
   const [terminalOpened, setTerminalOpened] = useState(false);
+  const chats = useSshChats();
+  const mainChat = view === 'chat' && !chats.historyId;
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [themeError, setThemeError] = useState('');
   const [issueFocusId, setIssueFocusId] = useState<string | null>(null);
@@ -80,7 +83,10 @@ export default function App() {
   };
 
   const navigate = (next: View) => {
-    if (next === 'ssh') setTerminalOpened(true);
+    if (next === 'ssh') {
+      setTerminalOpened(true);
+      chats.select(undefined);
+    }
     setView(next);
     if (next !== 'issues') setIssueFocusId(null);
     if (next !== 'records') setRecordsFocus(null);
@@ -176,13 +182,24 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <div className={`view-slot ${view === 'chat' ? '' : 'hidden'}`}>
-          <ChatPage sidebar={sidebar} showIssues={showIssues} active={view === 'chat'} onNavigate={navigate} onOpenIssue={openIssue} />
+        <div className={`view-slot ${mainChat ? '' : 'hidden'}`}>
+          <ChatPage chats={chats} sidebar={sidebar} showIssues={showIssues} active={mainChat}
+            onNavigate={navigate} onOpenIssue={openIssue} />
         </div>
+        {chats.entries.map(chat => {
+          const full = view === 'chat' && chats.historyId === chat.session.id;
+          const dock = view === 'ssh' ? chat.outlet : undefined;
+          return (
+            <div key={chat.session.id} className={`view-slot ${full ? '' : 'hidden'}`}>
+              <ChatPage chats={chats} live={chat} dock={dock} sidebar={null} showIssues={false}
+                active={full || !!dock} onNavigate={navigate} onOpenIssue={openIssue} />
+            </div>
+          );
+        })}
         {terminalOpened && (
           <div className={`view-slot ${view === 'ssh' ? '' : 'hidden'}`}>
             <Suspense fallback={<div className="page muted">正在加载终端…</div>}>
-              <TerminalPage active={view === 'ssh'} onManage={() => navigate('machines')} />
+              <TerminalPage chats={chats} active={view === 'ssh'} onManage={() => navigate('machines')} />
             </Suspense>
           </div>
         )}

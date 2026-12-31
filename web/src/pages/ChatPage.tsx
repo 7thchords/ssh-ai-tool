@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import type { LiveChat, SshChats } from './useSshChats';
 import { MachinePicker } from '../components/MachinePicker';
 import { ConversationList } from '../components/ConversationList';
 import type { ReactNode } from 'react';
@@ -393,6 +394,9 @@ function turnToItems(turn: Turn): Item[] {
 }
 
 export default function ChatPage({
+  chats,
+  live,
+  dock,
   sidebar,
   showIssues,
   active,
@@ -400,6 +404,9 @@ export default function ChatPage({
   onOpenIssue,
 }: {
   active: boolean;
+  chats: SshChats;
+  live?: LiveChat;
+  dock?: HTMLDivElement;
   sidebar: HTMLDivElement | null;
   showIssues: boolean;
   onNavigate: (view: 'chat' | 'machines' | 'credentials' | 'settings' | 'issues' | 'records') => void;
@@ -407,20 +414,27 @@ export default function ChatPage({
 }) {
   const [machines, setMachines] = useState<Machine[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
-  const [machineIds, setMachineIds] = useState<string[]>([]);
+  const [machineIds, setMachineIds] = useState<string[]>(live?.session.machineIds ?? []);
+  const [sshTarget, setSshTarget] = useState(live?.session.sshTarget);
   const [picking, setPicking] = useState<'new' | 'edit' | null>(null);
-  const [providerId, setProviderId] = useState('');
+  const [providerId, setProviderId] = useState(live?.session.providerId ?? '');
   const [mode, setMode] = useState<Mode>('ro');
   const [permission, setPermission] = useState<PermissionMode>('manual');
-  const [items, setItems] = useState<Item[]>([]);
+  const [items, setItems] = useState<Item[]>(() => live?.turns.flatMap(turnToItems) ?? []);
   const [input, setInput] = useState('');
   const voice = useVoiceInput();
   const [busy, setBusy] = useState(false);
-  const [sessionId, setSessionId] = useState<string | undefined>();
+  const [sessionId, setSessionId] = useState(live?.session.id);
   const [runId, setRunId] = useState<string | undefined>();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState('');
-  const [revision, setRevision] = useState(0);
+  const { revision, refresh: refreshHistory, patch } = chats;
+  const activity = !busy ? 'idle' : items.some(item => item.kind === 'tool' && item.approval?.status === 'pending')
+    ? 'approval' : 'running';
+  const liveId = live?.session.id;
+  useEffect(() => {
+    if (liveId) patch(liveId, { activity });
+  }, [liveId, activity, patch]);
   const [loading, setLoading] = useState(false);
   const drafts = useRef(new Map<string, string>());
   const [selected, setSelected] = useState<string[]>([]);
@@ -430,7 +444,10 @@ export default function ChatPage({
   const [summaryNotice, setSummaryNotice] = useState<IssueSummary | null>(null);
 
   useEffect(() => {
-    if (!active) voice.cancel();
+    if (!active) {
+      voice.cancel();
+      setConfirmOpen(false);
+    }
   }, [active]);
 
   const assistantIdRef = useRef<string | null>(null);
@@ -444,10 +461,12 @@ export default function ChatPage({
 
   const chosen = machines.filter((item) => machineIds.includes(item.id));
   const missing = chosen.length !== machineIds.length;
+  const moved = sshTarget && chosen.some(m =>
+    m.id !== sshTarget.machineId || m.host !== sshTarget.host || m.port !== sshTarget.port);
   const accountName = (item: Machine) => mode === 'ro' ? item.roAccount : item.rwAccount;
   const unconfigured = chosen.filter((item) => !accountName(item));
   const showChat = Boolean(sessionId) || machineIds.length > 0;
-  const ready = chosen.length > 0 && !missing && unconfigured.length === 0;
+  const ready = chosen.length > 0 && !missing && !moved && unconfigured.length === 0;
   const scopeLabel = chosen.map((m) => machineLabel(m.name, m.host)).join('、');
   const provider = providers.find((item) => item.id === providerId);
   const hasStreamingOutput = items.some((item) => item.kind === 'assistant' && item.streaming);
@@ -522,7 +541,7 @@ export default function ChatPage({
     if (!autoScrollRef.current) return;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [items, busy, active]);
+  }, [items, busy, active, dock]);
 
   const rememberDraft = () => {
     if (!sessionId) return;
@@ -533,6 +552,8 @@ export default function ChatPage({
   const showConversation = (next?: SessionRecord, turns: Turn[] = [], ids?: string[]) => {
     voice.cancel();
     setInput(next ? drafts.current.get(next.id) ?? '' : '');
+    chats.select(undefined);
+    setSshTarget(next?.sshTarget);
     setSessionId(next?.id);
     setMachineIds(ids ?? next?.machineIds ?? (next?.machineId ? [next.machineId] : []));
     if (next) setProviderId(next.providerId);
@@ -551,6 +572,11 @@ export default function ChatPage({
   };
 
   const openConversation = async (target?: SessionRecord, discard = false) => {
+    if (target && chats.entries.some(chat => chat.session.id === target.id)) {
+      chats.select(target.id);
+      onNavigate('chat');
+      return;
+    }
     if (busy || loading || confirmOpen || picking) return;
     if (!target) {
       if (discard) showConversation();
@@ -558,6 +584,7 @@ export default function ChatPage({
       return;
     }
     if (target.id === sessionId) {
+      chats.select(undefined);
       onNavigate('chat');
       return;
     }
@@ -590,7 +617,7 @@ export default function ChatPage({
       await api('/api/sessions/' + sessionId + '/machines', {
         method: 'PUT', body: JSON.stringify({ machineIds: ids }),
       });
-      setRevision((n) => n + 1);
+      refreshHistory();
     }
     setMachineIds(ids);
     changeBaseMode('ro');
@@ -606,7 +633,8 @@ export default function ChatPage({
         runIdRef.current = data.runId;
         sessionIdRef.current = data.sessionId;
         setSessionId(data.sessionId);
-        setRevision((n) => n + 1);
+        if (liveId) patch(liveId, { draftTerminalId: undefined });
+        refreshHistory();
         setRunId(data.runId);
         setItems((prev) => {
           let target = -1;
@@ -850,7 +878,7 @@ export default function ChatPage({
         activeStreamRef.current = null;
         abortRef.current = null;
         assistantIdRef.current = null;
-        setRevision((n) => n + 1);
+        refreshHistory();
         setBusy(false);
       }
     }
@@ -867,7 +895,7 @@ export default function ChatPage({
     setBusy(false);
     setRunId(undefined);
     setError('');
-    setRevision((n) => n + 1);
+    refreshHistory();
 
     const endedAt = new Date().toISOString();
     setItems((prev) => {
@@ -980,15 +1008,20 @@ export default function ChatPage({
     }
   };
 
-  return (
+  if (live && !active) return null;
+  const content = (
     <div className="page chat-page">
       {sidebar && createPortal(
-        <ConversationList current={sessionId} locked={busy || loading || confirmOpen || !!picking} revision={revision}
-          onReturn={!active ? () => onNavigate('chat') : undefined}
+        <ConversationList live={chats.entries}
+          current={chats.entries.find(chat => chat.outlet)?.session.id ?? chats.historyId ?? sessionId}
+          locked={busy || loading || confirmOpen || !!picking} revision={revision}
+          onReturn={!active ? () => { chats.select(undefined); onNavigate('chat'); } : undefined}
           onOpen={openConversation}
           onDelete={(id) => {
             drafts.current.delete(id);
+            chats.forget(id);
             if (id === sessionId) void openConversation(undefined, true);
+            else if (id === chats.historyId && !chats.entries.some(c => c.outlet)) onNavigate('chat');
           }} />,
         sidebar,
       )}
@@ -1022,11 +1055,17 @@ export default function ChatPage({
       ) : <>
       <header className="chat-head">
         <div className="chat-head-left">
+          {sshTarget ? (
+            <span className="ssh-fixed-target" title={'SSH 对话 · 仅限 ' + sshTarget.host}>
+              {scopeLabel || sshTarget.host}
+            </span>
+          ) : (
           <button className="btn scope-button" aria-label="增减机器" title={scopeLabel || '增减机器'}
             disabled={busy || loading || confirmOpen || voice.active} onClick={() => setPicking('edit')}>
             {chosen.length > 1 && <strong>{chosen.length} 台</strong>}
             <span>{scopeLabel || '未选择机器'}</span> <span>增减机器 ▾</span>
           </button>
+          )}
 
           <div className="segmented" title="本次任务使用的模式">
             <button className={mode === 'ro' ? 'active' : ''} onClick={() => changeBaseMode('ro')} disabled={busy}>
@@ -1085,7 +1124,15 @@ export default function ChatPage({
         </div>
       ) : null}
 
-      {missing || (sessionId && !chosen.length) ? (
+      {sshTarget ? (
+        moved || missing ? <div className="banner warn">原机器已移除或地址已变更，对话仅供查看。</div>
+          : unconfigured.length > 0 ? (
+            <div className="banner warn">
+              <span>当前机器未配置{mode === 'ro' ? '只读' : '读写'}账号。</span>
+              <button className="btn small" onClick={() => onNavigate('machines')}>去配置</button>
+            </div>
+          ) : null
+      ) : missing || (sessionId && !chosen.length) ? (
         <div className="banner warn">
           <span>{missing ? '所选机器已被删除，请重新核对本对话的机器。' : '请选择机器后继续对话。'}</span>
           <button className="btn small" disabled={busy || loading} onClick={() => setPicking('edit')}>选择机器</button>
@@ -1114,7 +1161,7 @@ export default function ChatPage({
         }}
       >
         {loading && <div className="muted">正在加载对话…</div>}
-        {!loading && !sessionId && items.length === 0 ? (
+        {!loading && (!sessionId || sshTarget) && items.length === 0 ? (
           <div className="chat-empty">
             <div className="chat-empty-mark">›_</div>
             <h2>告诉我要查什么</h2>
@@ -1307,4 +1354,5 @@ export default function ChatPage({
       </>}
     </div>
   );
+  return dock ? createPortal(content, dock) : content;
 }

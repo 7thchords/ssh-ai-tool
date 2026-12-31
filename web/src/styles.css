@@ -55,8 +55,8 @@ body {
 /* ---------------- sidebar ---------------- */
 
 .sidebar {
-  width: 226px;
-  flex: 0 0 226px;
+  width: 218px;
+  flex: 0 0 218px;
   background: linear-gradient(180deg, #1b1f27 0%, #191c23 100%);
   border-right: 1px solid var(--border-soft);
   display: flex;
@@ -99,7 +99,7 @@ body {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
 }
 
 .nav-item,
@@ -122,6 +122,7 @@ body {
 }
 
 .nav .nav-item {
+  padding-inline-start: 16px;
   font-size: 15px;
   font-weight: 700;
   /* Keep the original Chinese and Latin menu row heights. */
@@ -219,7 +220,7 @@ body {
   white-space: nowrap;
   text-overflow: ellipsis;
   font: inherit;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 18px;
   color: inherit;
   background: transparent;
@@ -1088,6 +1089,23 @@ tbody tr:hover {
   backdrop-filter: blur(8px);
   flex-wrap: wrap;
 }
+
+.ssh-fixed-target {
+  min-width: 0;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssh-activity {
+  flex: none;
+  margin-left: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.ssh-activity.approval { background: var(--warn); }
 
 .chat-head-left {
   display: flex;
